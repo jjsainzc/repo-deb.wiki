@@ -1,5 +1,3 @@
-
-
 # Manual de Operación Técnica de Amerimon
 
 ## 1. Alcance
@@ -8,7 +6,7 @@ Amerimon es una aplicación web para consultar AllStarLink, administrar nodos Al
 
 Este manual describe el árbol de código actual. La versión Debian publicada de referencia es `1.0.4`. Los clientes instalan y actualizan Amerimon con APT; no necesitan compilar el código ni ejecutar tareas de publicación.
 
-Amerimon consulta Asterisk mediante AMI. Su postinstalador prepara los módulos y contextos necesarios para Listen Live. El administrador puede cambiar explícitamente la identidad y las listas de acceso del nodo principal desde el panel web; no se reconfiguran automáticamente los demás nodos ni PJSIP.
+Amerimon consulta Asterisk mediante AMI. Su postinstalador prepara los módulos y contextos necesarios para Listen Live. El administrador puede cambiar explícitamente la identidad y las listas de acceso del nodo principal, así como administrar usuarios IAX y extensiones PJSIP desde sus páginas específicas. No se reconfiguran automáticamente los demás nodos ni los usuarios de telefonía.
 
 ## 2. Componentes y puertos
 
@@ -42,6 +40,7 @@ El puerto `8086` debe estar libre al iniciar Amerimon. El proceso EAGI y la cone
 | `favoritos` | Nodos favoritos de administración |
 | `enlaces_externos` | Enlaces publicados y administrados desde la web |
 | `app_settings` | Título y subtítulo de cabecera |
+| `terminal_credentials` | Credenciales SSH cifradas por destino |
 | `asterisk_operation_logs` | Operaciones Asterisk, resultado y diagnóstico |
 
 ## 4. Instalación Debian
@@ -88,6 +87,7 @@ Después de que el mantenedor publique una versión, el índice APT puede tardar
 | `/etc/amerimon/allmon.ini` | Configuración propia de nodos si no existe otra activa |
 | `/var/lib/asterisk/privatenodes.txt` | Nodos privados administrados desde el panel web |
 | `/var/lib/amerimon/amerimon.db` | Base SQLite de producción |
+| `/var/lib/amerimon/terminal-credentials.key` | Clave maestra para cifrar credenciales SSH, permisos `0600` |
 | `/lib/systemd/system/amerimon.service` | Unidad systemd |
 | `/usr/local/bin/astdb.sh` | Actualización de la base de nodos AstDB |
 
@@ -179,9 +179,31 @@ En la instalación Debian, `postinstall.sh` intenta leer el primer usuario AMI q
 
 Amerimon no crea usuarios Asterisk. El usuario AMI existente debe tener los permisos necesarios para las acciones que se usan, incluida la ejecución de comandos y `Originate` para Listen Live. Las redes `permit`/`deny` agregadas desde la web son aditivas y no sustituyen ACL personalizadas existentes.
 
-Si existe `/etc/asterisk`, el postinstalador guarda una sola copia previa de `modules.conf` (`modules.conf.bak-listen-live`) y habilita los módulos presentes `res_speech.so`, `res_agi.so`, `app_chanspy.so`, `app_mixmonitor.so`, `app_verbose.so`, `func_config.so`, `func_strings.so`, `func_logic.so` y `func_cut.so`. `app_verbose.so` proporciona las aplicaciones `Verbose` y `Log` del contexto: si no está cargado, Asterisk termina la llamada antes de llegar a ChanSpy. Convierte una directiva `noload` de esos módulos en `load` o agrega `load => ...` al final. Si existe `extensions.conf`, guarda `extensions.conf.bak-listen-live` y agrega los contextos `[listen-live-spy]`, `[listen-live-eagi]` y `[amerimon-listen-node]` cuando faltan. Solo migra los bloques `nodo` antiguos reconocidos de Amerimon (SimpleUSB o Local/pseudo), sustituyéndolos por una única redirección al contexto nuevo; los bloques personalizados se conservan y generan un aviso. Antes de una migración se guarda también `extensions.conf.bak-listen-live-rxchannel`.
+Si existe `/etc/asterisk`, el bloque de Listen Live guarda el estado de `modules.conf` que encuentra como `modules.conf.bak-listen-live` y habilita los módulos presentes `res_speech.so`, `res_agi.so`, `app_chanspy.so`, `app_mixmonitor.so`, `app_verbose.so`, `func_config.so`, `func_strings.so`, `func_logic.so` y `func_cut.so`. Si el paso PJSIP ya modificó el archivo, ese respaldo intermedio incluye los cambios PJSIP; el original previo a esos cambios está en `modules.conf.bak-pjsip`. `app_verbose.so` proporciona las aplicaciones `Verbose` y `Log` del contexto: si no está cargado, Asterisk termina la llamada antes de llegar a ChanSpy. Convierte una directiva `noload` de esos módulos en `load` o agrega `load => ...` al final. Si existe `extensions.conf`, guarda el estado previo al dialplan de Listen Live en `extensions.conf.bak-listen-live` y agrega los contextos `[listen-live-spy]`, `[listen-live-eagi]` y `[amerimon-listen-node]` cuando faltan. Solo migra los bloques `nodo` antiguos reconocidos de Amerimon (SimpleUSB o Local/pseudo), sustituyéndolos por una única redirección al contexto nuevo; los bloques personalizados se conservan y generan un aviso. Antes de una migración se guarda también `extensions.conf.bak-listen-live-rxchannel`.
 
 Si Asterisk ya está activo, el hook intenta cargar esos módulos y ejecutar `dialplan reload`; no reinicia el servicio Asterisk. Si un módulo no existe en esa distribución, registra un aviso y continúa la instalación de Amerimon. Las copias `.bak-listen-live` permiten revisar o restaurar manualmente el estado previo.
+
+### PJSIP para teléfonos SIP
+
+El postinstalador también integra `packaging/pjsip-modules-patch.conf` y `packaging/pjsip-extensions-sip-phones-patch.conf`. Si falta alguno de los archivos, crea `modules.conf` con `[modules]` y `autoload=yes`, o crea `extensions.conf`. Agrega todas las directivas de módulos que faltan, sin condicionar su incorporación a la presencia del archivo `.so`. Para los módulos que el parche habilita, convierte `noload` en `load` y elimina duplicados. Conserva los demás módulos y ajustes personalizados e incluye las directivas `noload` del parche cuando no hay una directiva existente para esos módulos. Intenta cargar los módulos habilitados si Asterisk está activo y avisa si la carga falla, sin retirar las líneas agregadas. Este paso no descarga paquetes Asterisk.
+
+La sección `[sip-phones]` enruta las llamadas PJSIP por un canal Local antes de entregarlas a `app_rpt`, para evitar el enrutamiento PJSIP directo que puede hacer que Asterisk falle:
+
+```ini
+[sip-phones]
+exten => _X.,1,Ringing()
+exten => _X.,2,Answer(3000)
+exten => _X.,3,Set(__NODE=${EXTEN})
+exten => _X.,4,Dial(Local/${NODE}@rpt-internal,,,b(sip-bridge^addheader^1))
+exten => _X.,5,Hangup()
+
+[rpt-internal]
+exten => _X.,1,Rpt(${NODE},Pv)
+```
+
+Si esos contextos ya existen sin una ruta `_X.`, el instalador agrega las rutas del parche dentro de la sección existente. Si ya hay una ruta `_X.` en un contexto, no la modifica ni agrega otra prioridad: la conserva y registra un aviso para que el administrador revise la integración manualmente. Antes de cambiar archivos existentes, crea `modules.conf.bak-pjsip` y/o `extensions.conf.bak-pjsip` si esos respaldos todavía no existen. Los archivos recién creados no se respaldan.
+
+Si Asterisk está activo, el postinstalador carga primero Sorcery, PJPROJECT y RTP, después los recursos base de PJSIP y finalmente el controlador de canal. Solo considera activos los módulos en estado `Running`, no `Not Running`. Reintenta automáticamente los pendientes mientras otras cargas resuelvan dependencias, sin limitarse a dos pasadas. Si deja de avanzar y faltan módulos requeridos, termina con error y muestra la respuesta de Asterisk; no declara completada la activación ni elimina la configuración o sus respaldos. `res_pjsip_publish_asterisk.so` se deshabilita con `noload`: intercambia eventos PUBLISH entre servidores y no es necesario para extensiones SIP, teléfonos PJSIP ni Listen Live. Esto evita mensajes de carga fallida del módulo opcional durante la instalación y el inicio de Asterisk. Si tu instalación necesita PUBLISH entre servidores, configura primero un Entity ID válido en Asterisk y cambia su directiva `noload` a `load` en `modules.conf`; entonces diagnostica cualquier fallo con `asterisk -rx 'core show settings'` y el registro de Asterisk. No reinicia Asterisk; si está detenido, las directivas persistentes se aplicarán al próximo inicio. Las directivas de dialplan se incorporan durante el postinstall; revisa sus avisos si existe una ruta personalizada.
 
 ### Selección y sintaxis de nodos Allmon
 
@@ -238,13 +260,29 @@ Las acciones integradas usan `rpt cmd` por AMI:
 
 Para conexiones temporales, Amerimon consulta `XStat` hasta confirmar el enlace `ESTABLISHED`. El timeout predeterminado es 15 segundos, configurable entre 1 y 300 segundos en la petición. Las permanentes no esperan esa confirmación automática.
 
+#### Nodo ya enlazado: cambiar modo o permanencia
+
+En **Conectar nodo remoto**, el servidor seleccionado, el nodo remoto, el modo (**Transceive**, **Monitor** o **Local Monitor**) y la casilla **Conexión permanente** definen la modalidad solicitada. Después de confirmar, Amerimon consulta el estado real por AMI:
+
+- **Mismo modo y misma permanencia verificable:** muestra un aviso de que el nodo ya está conectado o conectándose con esa modalidad, sin desconectarlo ni enviar otro comando de conexión. La API devuelve HTTP `409`.
+- **Modo o permanencia diferentes:** desconecta únicamente el enlace directo de ese nodo remoto en el servidor seleccionado mediante `ilink 11`, que también permite retirar enlaces permanentes. Los otros enlaces y servidores no se desconectan.
+- **Permanencia anterior no verificable:** el aviso de confirmación explica que se desconectará y reconectará ese enlace con los valores solicitados. No se presupone que una conexión sin registro sea temporal.
+
+Por ejemplo, cambiar un enlace **Transceive permanente** a **Monitor temporal** primero retira el enlace anterior y luego envía `ilink 2`; cambiar únicamente la permanencia también requiere reconectar. Amerimon espera hasta 15 segundos a que `XStat` confirme que el enlace anterior desapareció, vuelve a validar la topología completa y solo entonces envía el nuevo comando. Si falla la desconexión, la consulta o la comprobación de ausencia, no inicia la nueva conexión. Tampoco conecta si después aparece otra ruta que produciría un bucle. Un enlace retirado no se restaura automáticamente si la reconexión falla; revisa **Registros Asterisk** antes de reintentar.
+
+`XStat` informa el modo, pero no la permanencia. Amerimon contrasta el estado actual con el último comando de enlace compatible conservado en **Registros Asterisk**. Una desconexión posterior invalida esa referencia. Las conexiones creadas fuera de Amerimon o sin un registro compatible se tratan como permanencia desconocida; los cambios externos de permanencia sin cambio de modo no pueden detectarse mediante `XStat`.
+
+Este comportamiento se aplica tanto a `POST /mon/asterisk/commands` como a `POST /mon/asterisk/connections`. La opción explícita **Desconectar todos antes de conectar** sigue siendo distinta: si está marcada, primero retira todos los enlaces RPT del servidor seleccionado, no solo el nodo solicitado. Déjala desmarcada para cambiar únicamente la modalidad de un enlace existente.
+
 #### Prevención de bucles entre nodos visibles
 
-Todos los nodos se consideran pares: no se exige un hub ni se limita el número de saltos. Antes de iniciar un enlace, Amerimon consulta por AMI el `XStat` de los nodos locales y remotos con seguimiento habilitado, además del origen solicitado. Construye un grafo no dirigido con sus enlaces `Conn:` establecidos o en conexión y la alcanzabilidad anunciada en `LinkedNodes:`. `LinkedNodes: <NONE>` es el marcador de Asterisk para una lista vacía, no una ruta inválida; se siguen comprobando los enlaces `Conn:` presentes en la misma respuesta. Si origen y destino ya pertenecen a la misma componente, rechaza el nuevo enlace con HTTP `409`, mostrando la ruta visible o pendiente que lo impide. También rechaza conexiones del nodo consigo mismo, enlaces duplicados y conexiones espejo. Las rutas de `LinkedNodes:` indican alcanzabilidad, no necesariamente cada salto físico. `XStat` se solicita mediante AMI (`Action: RptStatus`, `Command: XStat`, `Node: <nodo>`); no mediante el comando CLI `rpt xstat`.
+Todos los nodos se consideran pares: no se exige un hub ni se limita el número de saltos. Antes de iniciar un enlace, Amerimon consulta por AMI el `XStat` de los nodos locales y remotos con seguimiento habilitado, además del origen solicitado. Construye un grafo no dirigido con sus enlaces `Conn:` establecidos o en conexión y la alcanzabilidad anunciada en `LinkedNodes:`. `LinkedNodes: <NONE>` es el marcador de Asterisk para una lista vacía, no una ruta inválida; se siguen comprobando los enlaces `Conn:` presentes en la misma respuesta. Un enlace directo existente en el origen se procesa según las reglas de cambio de modalidad anteriores; si se retira, el grafo se consulta de nuevo. Si origen y destino todavía pertenecen a la misma componente, rechaza el nuevo enlace con HTTP `409`, mostrando la ruta visible o pendiente que lo impide. También rechaza conexiones del nodo consigo mismo y conexiones espejo que solo aparecen desde el otro extremo. Las rutas de `LinkedNodes:` indican alcanzabilidad, no necesariamente cada salto físico. `XStat` se solicita mediante AMI (`Action: RptStatus`, `Command: XStat`, `Node: <nodo>`); no mediante el comando CLI `rpt xstat`.
 
 Esta validación se aplica en el servidor a `POST /mon/asterisk/commands` para Connect, Monitor y Local Monitor, tanto temporales como permanentes, y a todos los modos de `POST /mon/asterisk/connections`. Los rechazos de validación quedan en **Registros Asterisk**. El monitor muestra el motivo y retira la conexión pendiente de la interfaz. El historial SQLite no se toma como prueba de una conexión activa: las consultas AMI se realizan de nuevo antes de enviar el comando.
 
-Si no se puede consultar alguno de los nodos del alcance o la respuesta no contiene una lista de enlaces interpretable, no se envía el nuevo comando y se devuelve HTTP `503`: no se interpreta un fallo como una red sin enlaces. Los nodos excluidos mediante **Seguimiento** no forman parte de las consultas; las rutas que otros nodos anuncien hacia ellos sí pueden detectarse. Desconectar sigue sin requerir una topología completa. Con `disconnect_before_connect`, primero se confirma la desconexión del origen y después se vuelve a validar la topología restante; una solicitud de autoenlace se rechaza antes de desconectar nada.
+Si no se puede consultar alguno de los nodos del alcance o su respuesta no contiene una lista de enlaces interpretable, se omite esa respuesta y se comprueba la información disponible de los demás nodos y las reservas pendientes. La topología incompleta no bloquea por sí sola el nuevo comando ni muestra un error de validación; el diagnóstico se conserva en el log del servidor. Si no se puede cargar el inventario de topología, se intenta consultar al menos el origen seleccionado. Los autoenlaces y las rutas visibles o pendientes que sí se detecten siguen rechazándose con HTTP `409`. **Con nodos inaccesibles no se puede garantizar la ausencia de bucles.** Un fallo de la operación AMI solicitada sí se muestra como error. Los nodos excluidos mediante **Seguimiento** no forman parte de las consultas; las rutas que otros nodos anuncien hacia ellos sí pueden detectarse. Desconectar sigue sin requerir una topología completa. Con `disconnect_before_connect`, primero se confirma la desconexión del origen y después se vuelve a comprobar la topología disponible; una solicitud de autoenlace se rechaza antes de desconectar nada. Las comprobaciones de desconexión del enlace anterior siguen siendo obligatorias para cambiar su modalidad.
+
+En el monitor, los fallos de consulta de nodos, incluido el principal, no muestran el mensaje de error del nodo inaccesible. El grupo conserva el estado de reintento en segundo plano cada 5 segundos, sin bloquear los demás servidores. Los errores generales de configuración y los de acciones solicitadas por el usuario siguen visibles.
 
 Amerimon serializa las operaciones de enlace de este proceso; una solicitud concurrente recibe HTTP `409` y debe reintentarse. Tras aceptar AMI un enlace, conserva una reserva en memoria durante el timeout de conexión (15 segundos por defecto) hasta observarlo en `XStat`, para evitar que otra solicitud cierre un bucle durante el establecimiento. Las reservas no sobreviven a un reinicio; las conexiones visibles se consultan nuevamente. La protección no puede garantizar rutas ocultas, cambios simultáneos realizados fuera de Amerimon, ni reconexiones permanentes futuras de Asterisk después de vencer esa reserva.
 
@@ -302,6 +340,90 @@ Para restaurar, detén el servicio, conserva una copia de la DB actual, reemplaz
 
 En el primer acceso, pulsa **Admin** y define el usuario y contraseña. El nombre debe tener entre 3 y 32 caracteres permitidos por la aplicación; la contraseña requiere al menos 8 caracteres y se guarda con bcrypt. Los endpoints administrativos requieren JWT de rol administrador.
 
+### Preferencias de advertencias y confirmaciones
+
+Las advertencias y confirmaciones incluyen **No volver a mostrar este tipo de aviso**. La preferencia se guarda por tipo de aviso, no de forma global: ocultar la confirmación de conexión no oculta la de desconexión, ni la de desconectar todos antes de conectar. Las acciones de mantenimiento, el borrado de favoritos y enlaces externos y el guardado, importación y vaciado de listas del nodo principal tienen preferencias independientes; las listas permitida y bloqueada también se distinguen.
+
+En una confirmación, marcar la casilla solo guarda la preferencia al confirmar la acción; cancelar no la guarda. Las siguientes solicitudes de ese tipo, iniciadas por el usuario, se ejecutan sin pedir confirmación, incluidas las acciones destructivas. En mantenimiento, tras la primera confirmación escrita válida, se conserva el contrato de confirmación del backend aunque ya no se muestre el diálogo. Ocultar avisos no ejecuta acciones por sí solo ni elimina las validaciones del servidor.
+
+Las preferencias se almacenan en Local Storage bajo `amerimon.notice-preferences.v1`, para el mismo origen y perfil del navegador. Se conservan al recargar, cerrar sesión y volver a entrar; no se sincronizan con otros navegadores o dispositivos. **Los mensajes de error y los diagnósticos de operaciones fallidas siempre se muestran y no incluyen casilla para ocultarlos.** Si el navegador impide leer o guardar las preferencias, se muestra un error; una escritura fallida no oculta el aviso en memoria.
+
+Temporalmente, **Admin → Personalizar cabecera → Restablecer advertencias y confirmaciones** permite volver a mostrar todos los tipos ocultos. No guarda los campos de cabecera ni modifica credenciales, sesión, nodos o configuración del servidor. El restablecimiento solo anuncia éxito si se elimina correctamente la preferencia del navegador.
+
+### Terminal SSH
+
+La terminal está disponible para administradores y se conecta desde el backend de Amerimon al host SSH indicado, a través del WebSocket de la aplicación. Para el mismo servidor usa `127.0.0.1` si SSH está activo; para otro servidor, indica su IP privada o nombre DNS y el puerto en el que escucha `sshd`. El destino solo necesita ser accesible desde la red del backend: **no expongas el puerto SSH a Internet**.
+
+1. Indica host, puerto y usuario remoto, y selecciona **Contraseña** o **Clave pública**. En este último modo selecciona el archivo de clave privada de tu equipo; no introduzcas una ruta del servidor. La clave pública correspondiente debe estar autorizada para el usuario remoto. Si la clave está cifrada, introduce su frase; el botón del ojo permite mostrarla u ocultarla.
+2. Para recordar las credenciales, selecciona primero la clave privada (espera a que aparezca **Clave privada lista**), introduce la frase si corresponde y pulsa **Guardar configuración y credenciales**. El mensaje de confirmación indica si se guardaron. La contraseña SSH también se puede mostrar u ocultar con el ojo.
+3. La configuración de destino se guarda en el navegador; contraseñas, claves privadas y frases **no**. Al guardar credenciales, Amerimon las cifra con AES-GCM y las almacena en la tabla `terminal_credentials`, separadas por host, puerto, usuario y método. La clave maestra está en `/var/lib/amerimon/terminal-credentials.key`, separada de SQLite y con permisos `0600`. Al conectar, el backend recupera las credenciales del destino; si no existen, solicita la contraseña o la selección de la clave. Para usar esta función, accede con la sesión de administrador y protege el acceso web con HTTPS.
+4. Una clave de host SSH desconocida muestra su huella y requiere confirmación explícita. Verifica la huella con el administrador del servidor antes de aceptarla; si una clave conocida cambia, la conexión se rechaza.
+5. **Desconectar** cierra la sesión y limpia la pantalla y el historial de la terminal. `exit` en el shell remoto también cierra la sesión normalmente.
+
+El comando `sudo amerimon-reset-password` elimina tanto la cuenta de administrador como las credenciales SSH guardadas; después hay que guardarlas de nuevo. No elimines ni reemplaces la clave maestra mientras existan credenciales cifradas que quieras conservar: sin la clave original no se pueden descifrar.
+
+### Usuarios IAX y extensiones PJSIP
+
+Accede mediante **Admin → Más opciones → Usuarios IAX / Extensiones PJSIP**, en las rutas `/admin/iax-users` y `/admin/pjsip-users`. Son páginas administrativas, no ventanas modales, y consultan su listado al abrirse. Los títulos, etiquetas, botones, estados vacíos, mensajes de carga, errores genéricos y confirmaciones de eliminación siguen el idioma español o inglés seleccionado en la cabecera, incluso al cambiarlo con el formulario abierto. Los valores de configuración no se traducen. Los diagnósticos enviados por el backend se conservan literalmente para no perder información técnica.
+
+1. Pulsa **Nuevo usuario IAX** o **Nueva extensión PJSIP**, o selecciona una entrada del listado para editarla.
+2. En IAX se editan **Nombre (sección)**, **Contexto**, **Secreto (contraseña)** y **Autenticación**. En PJSIP se editan **Número de extensión (ID)**, **Contexto**, **Contraseña**, **Identificador de llamada** y **Máximo de contactos**.
+3. El nombre o ID queda bloqueado durante la edición; no se admite renombrar desde estos formularios. El contexto y el secreto o contraseña son obligatorios; el máximo de contactos debe ser un entero positivo. Los identificadores admiten de 1 a 80 letras ASCII, números, punto, guion y guion bajo; IAX reserva `general`. El backend rechaza saltos de línea, caracteres nulos y delimitadores de comentario `;` y `#` en los valores enviados.
+4. **Guardar** permanece desactivado hasta que cambien los datos y el formulario sea válido; si se restauran los valores originales, vuelve a desactivarse. Al guardar aplica los cambios y vuelve a consultar la lista. Si el nombre IAX no coincide con el formato reconocido de indicativo de radioaficionado, se solicita confirmación porque la sección podría pertenecer a la configuración del sistema. Los indicativos reconocidos y las extensiones PJSIP se guardan directamente, sin esta advertencia. **Cancelar** cierra la edición sin guardar. **Eliminar** aparece al editar y solicita confirmación con el identificador de la entrada; admite nombres como `hc1lnm-m`, `hc1lnm-p` y otros nombres de usuario. La sección heredada `iaxrpt` permanece visible, pero no se puede eliminar.
+5. La confirmación de guardado para secciones que no parecen indicativos solo se aplica a IAX. Se puede marcar **No volver a mostrar este tipo de aviso**; la preferencia se guarda en este navegador y, desde entonces, los guardados de ese tipo se ejecutan sin volver a preguntar. También puede restablecerse desde **Admin → Personalizar cabecera → Restablecer advertencias y confirmaciones**.
+6. Si falla una operación, se muestra el error y se conservan los datos en edición para corregirlos o reintentar. **Recargar lista** reintenta la consulta sin guardar el formulario. En PJSIP, **Cancelar** descarta la edición y actualiza la lista; un guardado correcto también vuelve a la lista actualizada, tanto al crear como al editar. Guardar y eliminar quedan bloqueados mientras otra modificación está en curso.
+
+#### Archivos y recargas
+
+| Módulo | Archivo | Recarga por AMI |
+| --- | --- | --- |
+| IAX | `iax.conf` en el directorio de `ami.rpt_config_path`; por defecto `/etc/asterisk/iax.conf`. Con `[iaxclient](!)`, los usuarios nuevos se guardan en el archivo de su propio `#tryinclude` | `iax2 reload` al crear, editar o eliminar usuarios |
+| PJSIP | `ami.pjsip_config_path`; por defecto `/etc/asterisk/pjsip.conf`. Si está vacío, se busca junto a `ami.rpt_config_path` | `module reload res_pjsip.so` al crear, editar o eliminar extensiones |
+
+El usuario del servicio necesita leer y escribir los archivos y crear archivos en su directorio. Antes de guardar se crea o reemplaza un respaldo `<archivo>.amerimon.bak` con permisos `0600`; el reemplazo del archivo de configuración es atómico, resuelve los enlaces simbólicos y conserva propietario, grupo y permisos. Si falla el respaldo, no se modifica la configuración. Incluye estos archivos y respaldos, que contienen contraseñas, en una política de acceso restringido y copia de seguridad; no dependen de la base SQLite.
+
+#### Usuarios IAX con plantilla e inclusión
+
+Amerimon comprueba si existe la plantilla `[iaxclient](!)` en `iax.conf`. El signo `!` indica que es una plantilla, no un usuario. Si existe, busca un único `#tryinclude` **dentro de esa misma stanza**, hasta la siguiente cabecera de sección. No utiliza los comentarios ni un include de otra stanza para decidir el destino. El nombre del archivo no es fijo:
+
+```ini
+[iaxclient](!)
+type = friend
+context = iax-client
+auth = md5
+host = dynamic
+#tryinclude custom/iax/iaxclient-users.conf
+```
+
+En este ejemplo los usuarios nuevos se escriben en `/etc/asterisk/custom/iax/iaxclient-users.conf`. Las rutas relativas parten del directorio de `iax.conf`; las absolutas se respetan. Si el archivo o sus directorios no existen, se crean automáticamente al guardar el primer usuario, sin tratar su ausencia como un error. El archivo nuevo usa permisos `0640`. Si ya existe, se conserva su contenido y se crea el respaldo antes de modificarlo.
+
+Cada usuario nuevo hereda de `iaxclient` y contiene solo sus datos particulares:
+
+```ini
+[hc1lnm-m](iaxclient)
+    user = hc1lnm-m
+    secret = CONTRASENA_DEL_USUARIO
+    callerid = "HC1LNM-M"
+```
+
+Los nombres deben ser únicos entre `iax.conf` y el archivo incluido. Se pueden usar sufijos `-m` o `-p` para distinguir clientes. Los usuarios existentes no se trasladan: los del archivo principal siguen allí, y los derivados de `iaxclient` en el incluido aparecen en el mismo listado para editar su secreto o eliminarlos, conservando las demás opciones al editar.
+
+Sin `[iaxclient](!)`, los usuarios nuevos se crean en `iax.conf` con el formato habitual. Si existe la plantilla pero falta un `#tryinclude` válido en ella, hay varios destinos o se usan comodines, se informa del problema sin guardar en otro archivo. Después de cada creación, modificación o eliminación se envía `iax2 reload` por AMI, también si se acaba de crear el archivo incluido.
+
+Las recargas usan las credenciales AMI configuradas en Amerimon y requieren autorización para ejecutar comandos CLI; no se ejecuta un binario `asterisk` mediante privilegios del navegador ni se reinicia Asterisk. **Si el archivo se guarda pero falla la recarga, no se revierte automáticamente:** la interfaz informa del guardado parcial. Comprueba AMI y los registros de Asterisk, revisa el contenido y recarga antes de repetir la operación. Una respuesta de recarga no garantiza que un teléfono se registre o tenga audio; verifica el resultado en Asterisk y en el cliente.
+
+Estas páginas siguen el diseño de las demás opciones administrativas: contenedor centrado, formularios con borde, botones compactos, icono de papelera y distribución adaptable a móvil. Las contraseñas utilizan el mismo campo con botón de ojo para mostrarlas u ocultarlas, sin guardar ni modificar su valor. Se muestran ocultas inicialmente, pero se entregan al navegador de un administrador autorizado para editar la configuración; las respuestas no se almacenan en caché. Utiliza HTTPS y un dispositivo de confianza.
+
+El icono de copia permite copiar el nombre o ID desde el listado sin abrir la edición, y el valor actual de los campos no secretos desde el formulario, sin guardarlo. Muestra confirmación o error de portapapeles. Las contraseñas y secretos no incluyen icono de copia.
+
+#### Conservación de configuraciones personalizadas y límites
+
+IAX no lista `[general]`, `radio`, `allstar-sys`, `allstar-public` ni plantillas marcadas con `(!)`. Las secciones reservadas se protegen también en el backend. PJSIP lista endpoints y relaciona sus referencias `auth` y `aors`, aunque los objetos tengan nombres distintos; los objetos globales y transportes no se tratan como extensiones. Al editar se conservan las opciones no expuestas, como transporte, usuario de autenticación y parámetros personalizados; las opciones expuestas se actualizan con los valores del formulario, salvo los usuarios IAX derivados de `iaxclient`, cuya edición modifica solo el secreto.
+
+Solo se editan y eliminan secciones inequívocas del archivo principal, con la excepción IAX del archivo `#tryinclude` descrito arriba. Para PJSIP se requiere un único objeto auth `userpass` y un único AOR, ambos locales al archivo y exclusivos del endpoint. Se rechazan sin escritura los objetos compartidos, duplicados, heredados de plantillas, las referencias múltiples o ausentes y las secciones que contienen directivas `#include`. No se recorren otros archivos incluidos: una instalación distribuida entre varios archivos necesita revisión manual, también antes de crear un identificador que pudiera existir en otro include.
+
+Las nuevas extensiones PJSIP crean objetos endpoint, auth y AOR con el mismo ID; los nuevos usuarios IAX usan los valores del formulario sin plantilla o heredan de `iaxclient` en el modo incluido. No se crean contextos del dialplan, transportes ni reglas de red: el contexto seleccionado y la infraestructura de telefonía deben existir y ser compatibles con la instalación.
+
 ### Restablecer la cuenta de administrador
 
 Si se olvidó la contraseña, ejecuta como usuario con sudo:
@@ -310,7 +432,7 @@ Si se olvidó la contraseña, ejecuta como usuario con sudo:
 sudo amerimon-reset-password
 ```
 
-El comando elimina el registro de administrador de la tabla `admin`; no borra la base de datos ni los nodos, favoritos, historial de conexiones o registros Asterisk. Después, abre la web, pulsa **Admin** y vuelve a definir el usuario y la contraseña.
+El comando elimina el registro de administrador y las credenciales SSH guardadas; no borra la base de datos ni los nodos, favoritos, historial de conexiones o registros Asterisk. Después, abre la web, pulsa **Admin** y vuelve a definir el usuario y la contraseña.
 
 El reset de contraseña no rota `/etc/amerimon/jwt.secret` ni revoca tokens JWT ya emitidos. Si además se necesita invalidar todos los tokens, respalda y regenera el secreto JWT y reinicia el servicio:
 
@@ -341,6 +463,10 @@ El reporte de escuchas de Listen Live ya no muestra las columnas **Usuario** e *
 | `/mon/allstarlink/nodes`, `/mon/allstarlink/activity` | Público, token opcional | Nodos y actividad |
 | `/mon/listen-live/*` | Público, token opcional según operación | Sesiones, estado y WebSocket de audio |
 | `/mon/allmon/config` | Administrador | Leer/guardar nodos Allmon |
+| `/mon/iax-users` | Administrador | GET: mapa de usuarios por nombre; POST: crear o actualizar un usuario IAX |
+| `/mon/iax-users/:name` | Administrador | DELETE: eliminar la sección IAX solo si su nombre tiene formato de indicativo de radioaficionado |
+| `/mon/pjsip-users` | Administrador | GET: lista de endpoints con auth/AOR; POST: crear o actualizar una extensión |
+| `/mon/pjsip-users/:id` | Administrador | DELETE: eliminar endpoint y sus objetos auth/AOR exclusivos |
 | `/mon/asterisk/commands` | Administrador | Listar y ejecutar acciones Asterisk |
 | `/mon/asterisk/logs` | Administrador | Últimas 500 operaciones por defecto, máximo 2000 |
 | `/mon/allstarlink/connections/history` | Administrador | Historial de conexiones |
@@ -506,7 +632,12 @@ Antes de entregar instrucciones APT, comprobar que `https://jjsainzc.github.io/r
 | Servicio no inicia | `systemctl status amerimon`; `journalctl -u amerimon -n 100`; revisar `8082` y `8086` |
 | Nodo local no aparece | Confirmar `rpt_config_path`, las secciones numéricas y la entrada loopback del nodo principal en `rpt.conf`; Allmon solo aporta servidores remotos |
 | AMI rechaza operación | Revisar `AMI_USER`/`AMI_SECRET` sin imprimirlos; validar host/puerto y permisos del usuario existente; consultar `journalctl -u amerimon` |
+| IAX/PJSIP no carga o no guarda | Revisar las rutas de configuración, permisos de archivo/directorio y sesión de administrador; usar **Recargar lista** y leer el diagnóstico |
+| IAX/PJSIP devuelve conflicto al editar o eliminar | Revisar duplicados, plantillas, includes, referencias auth/AOR ausentes, múltiples o compartidas; resolver manualmente sin eliminar opciones del cliente |
+| IAX/PJSIP indica archivo guardado pero recarga fallida | El archivo ya cambió; comprobar AMI y registros de Asterisk, revisar el contenido y recargar antes de reintentar; no hay reversión automática |
 | AMI acepta, pero no confirma conexión | Abrir Registros Asterisk y revisar detalle de `XStat`, estado remoto y timeout |
+| Aviso de mismo modo y permanencia | El enlace ya tiene la modalidad solicitada; no se enviaron comandos. Cambiar modo o permanencia solo si realmente se desea reconectar |
+| No se inició la nueva conexión al cambiar modalidad | Revisar en Registros Asterisk la desconexión anterior, la confirmación de ausencia en `XStat` y posibles rutas alternativas; no se restaura automáticamente el enlace retirado |
 | `/amerimon` devuelve 404 | Confirmar conf Apache/Nginx habilitada, ruta, `configtest` y proxy del VirtualHost correcto |
 | `apt` ofrece versión anterior | Ejecutar `apt update`, revisar `apt-cache policy amerimon` y confirmar el índice público de Pages |
 | Temperatura/voltaje no disponible | Verificar sensores del kernel, `vcgencmd` en ARM o entradas `hwmon` en AMD |
