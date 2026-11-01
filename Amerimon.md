@@ -97,6 +97,27 @@ Las configuraciones `amerimon.env` y `amerimon.yaml` se instalan como `config|no
 
 Las actualizaciones no reemplazan `/etc/amerimon/allmon.ini`: el instalador lo crea solo si falta. El editor de nodos Allmon conserva las secciones que no administra y genera una copia `.amerimon.bak` antes de guardar.
 
+### Control de acceso: nodos e indicativos
+
+Los contextos del dialplan tienen funciones diferentes:
+
+- **`[radio-secure]`:** controla conexiones entre nodos. Consulta `allowlist/<destino>/<nodo-origen>` y `denylist/<destino>/<nodo-origen>`, usando `${EXTEN}` como destino y `${CALLERID(num)}` como nodo de origen. El patch de `allstar-public` no modifica este contexto.
+- **`[allstar-public]`:** atiende clientes como IAX Web Transceiver, Repeater Phone y QSO One. Primero autentica el indicativo mediante AllStarLink; una autenticación inválida termina la llamada. Aquí `${CALLSIGN}` es el indicativo autenticado y `${NODENUM}`, obtenido de `${CALLERID(num)}`, es el nodo de destino, no un nodo de origen.
+
+Después de autenticar, `allstar-public` aplica este orden:
+
+Para las comparaciones obtiene `CALLSIGN_BASE`: elimina todo desde el primer `-` o `/` y convierte a mayúsculas. Por ejemplo, `HC1LNM-P`, `HC1LNM/RPT` y `HC1LNM-P/RPT` se comparan como `HC1LNM`. Guarda las entradas de acceso con el indicativo puro, sin sufijos. El indicativo completo autenticado se conserva en la identidad de la conexión y en los mensajes del dialplan; una base vacía se rechaza. Esta normalización no afecta a los números de nodo ni a `[radio-secure]`.
+
+1. Si existe `allowlist/${NODENUM}/${CALLSIGN_BASE}`, conecta directamente.
+2. Si no existe esa entrada, consulta `denylist/${NODENUM}/${CALLSIGN_BASE}`. Si existe, bloquea la llamada.
+3. Si el indicativo no aparece en ninguna de esas dos listas del destino, pasa al filtro global `whitelist/${CALLSIGN_BASE}` y `blacklist/${CALLSIGN_BASE}`. Tener otras entradas en `allowlist/<destino>` no impide este respaldo.
+
+Las decisiones del primer filtro son definitivas: una coincidencia en `allowlist` tiene prioridad sobre `denylist` y no consulta las listas globales; una coincidencia en `denylist` tampoco puede ser anulada por la `whitelist` global.
+
+El filtro global conserva la política del patch: con ambas listas vacías permite el acceso; una coincidencia en `whitelist` permite el acceso incluso si también está en `blacklist`; sin coincidencia en `whitelist`, una coincidencia en `blacklist` bloquea. Si al menos una lista global tiene entradas y el indicativo no coincide en ninguna, también bloquea, incluso cuando solo está poblada `blacklist`.
+
+En **Admin → Nodo principal**, las tarjetas separan las listas del nodo (`allowlist/denylist`) de las listas globales por indicativo (`whitelist/blacklist`). Las entradas globales no llevan número de nodo y sus cambios mediante AMI se aplican inmediatamente. Ejecutar `./install.sh` instala el patch en la stanza existente `[allstar-public]` y recarga el dialplan, sin modificar `[radio-secure]`.
+
 ### Configuración del nodo principal
 
 En **Admin → Nodo principal** están disponibles las funciones equivalentes a las opciones **1 Node number**, **2 Node Password**, **3 Node callsign** y **7 Node access list** de `node-setup`.
@@ -185,7 +206,35 @@ Si Asterisk ya está activo, el hook intenta cargar esos módulos y ejecutar `di
 
 ### PJSIP para teléfonos SIP
 
-El postinstalador también integra `packaging/pjsip-modules-patch.conf` y `packaging/pjsip-extensions-sip-phones-patch.conf`. Si falta alguno de los archivos, crea `modules.conf` con `[modules]` y `autoload=yes`, o crea `extensions.conf`. Agrega todas las directivas de módulos que faltan, sin condicionar su incorporación a la presencia del archivo `.so`. Para los módulos que el parche habilita, convierte `noload` en `load` y elimina duplicados. Conserva los demás módulos y ajustes personalizados e incluye las directivas `noload` del parche cuando no hay una directiva existente para esos módulos. Intenta cargar los módulos habilitados si Asterisk está activo y avisa si la carga falla, sin retirar las líneas agregadas. Este paso no descarga paquetes Asterisk.
+El postinstalador habilita e inicia `amerimon-pjsip-firewall.service` con `systemctl enable --now` y comprueba que esté activo antes de configurar PJSIP. Su estado normal es `active (exited)` porque es una unidad `oneshot` con `RemainAfterExit=yes`. Si ya estaba activa, vuelve a verificar las reglas con el script actualizado sin reiniciar la unidad ni Asterisk. Si falla el inicio o la comprobación, aborta con un diagnóstico para consultar el journal del servicio.
+
+El postinstalador también integra `packaging/pjsip-modules-patch.conf` y `packaging/pjsip-extensions-sip-phones-patch.conf`. Si falta alguno de los archivos, crea `modules.conf` con `[modules]` y `autoload=yes`, o crea `extensions.conf`. Agrega todas las directivas de módulos que faltan, sin condicionar su incorporación a la presencia del archivo `.so`. Para los módulos que el parche habilita, convierte `noload` en `load` y elimina duplicados. Conserva los demás módulos y ajustes personalizados e incluye las directivas `noload` del parche cuando no hay una directiva existente para esos módulos. En `pjsip.conf`, agrega `[transport-udp]` (`type=transport`, `protocol=udp`) con un bind a una IPv4 privada de una interfaz activa. Prefiere una dirección RFC1918 de la interfaz de la ruta predeterminada; si esa interfaz no tiene dirección privada, elige la primera dirección de `10/8`, `172.16/12` o `192.168/16` encontrada, incluidas VPN y túneles. Reemplaza los binds `0.0.0.0` existentes, conservando su puerto; agrega un bind si falta, pero no cambia binds específicos ni ejemplos comentados. Si modifica el archivo, guarda el original en `pjsip.conf.bak-pjsip`. Solo utiliza `0.0.0.0` si no hay IPv4 privada. Si no puede identificar ninguna dirección utilizable, aborta sin habilitar PJSIP. Este paso no descarga paquetes Asterisk.
+
+Antes de cargar PJSIP, `pjsip-network.sh protect` verifica reglas de bloqueo de UDP/5060 hacia direcciones IPv4 locales no privadas. Reutiliza firewalld activo; en su ausencia usa iptables instalado. Si solo existe firewalld detenido, lo habilita; si no hay ninguno, instala iptables con APT. No vacía reglas ni cambia políticas generales o puertos distintos de UDP/5060. La cadena `AMERIMON-PJSIP` en `raw/PREROUTING` permite destinos RFC1918, loopback y link-local, y descarta los demás destinos de tipo `LOCAL`, antes de cualquier ACCEPT de conexiones existentes. Así cubre nuevas IP públicas de interfaces físicas, VPN o túneles sin guardar una lista fija y no afecta al tráfico reenviado. Firewalld recibe reglas runtime y permanentes. `amerimon-pjsip-firewall.service` reaplica y verifica la protección al arrancar, después de la red y antes de Asterisk, que requiere ese servicio; un fallo bloquea la configuración o el arranque dependiente. Al desinstalar Amerimon se deshabilita el servicio, pero no se eliminan las reglas de firewall existentes. Si la IP pública está en un router NAT, también hay que cerrar allí el port-forward UDP/5060: el servidor ve el destino privado después de esa traducción y un bind privado no la impide.
+
+#### Comprobar el firewall y el bind después de instalar
+
+Ejecuta en el servidor:
+
+```bash
+systemctl status amerimon-pjsip-firewall.service --no-pager
+journalctl -u amerimon-pjsip-firewall.service -b --no-pager
+iptables -t raw -L -n -v
+iptables -t raw -S AMERIMON-PJSIP
+asterisk -rx 'pjsip show transport transport-udp'
+netstat -uln
+```
+
+Con iptables, debe existir el salto UDP/5060 desde `PREROUTING` hacia `AMERIMON-PJSIP`, los `RETURN` para destinos privados y el `DROP` para otros destinos locales. Los contadores de `DROP` muestran tráfico descartado, no necesariamente un ataque. `iptables -L -v` sin `-t raw` muestra la tabla `filter` y puede estar vacía aunque la protección esté funcionando. Si se usa firewalld, consulta `firewall-cmd --direct --get-all-rules` y `firewall-cmd --permanent --direct --get-all-rules` en su lugar.
+
+El servicio debe estar habilitado y `active (exited)`. En instalaciones anteriores puede estar `inactive (dead)` porque las reglas se aplicaron ejecutando directamente el script; esto no elimina las reglas que ya existen. Para activar la unidad y verificarla sin reiniciar Asterisk:
+
+```bash
+systemctl enable --now amerimon-pjsip-firewall.service
+systemctl status amerimon-pjsip-firewall.service --no-pager
+```
+
+Compara el bind del archivo `pjsip.conf` con el transporte activo reportado por Asterisk y el socket de `netstat`: son comprobaciones distintas. Si Asterisk informa `allow_reload : false`, una respuesta `Module 'res_pjsip.so' reloaded successfully` no confirma que se haya cambiado el bind del transporte existente. Amerimon no habilita automáticamente `allow_reload` ni reinicia Asterisk. Si sigue activo `0.0.0.0:5060`, verifica primero el bloqueo público y aplica el bind privado mediante un reinicio manual de Asterisk durante una ventana de mantenimiento; ese reinicio interrumpe conexiones y sesiones de escucha. La protección descrita cubre UDP/IPv4 en el puerto 5060, no otros transportes, puertos ni IPv6.
 
 La sección `[sip-phones]` enruta las llamadas PJSIP por un canal Local antes de entregarlas a `app_rpt`, para evitar el enrutamiento PJSIP directo que puede hacer que Asterisk falle:
 
@@ -203,7 +252,7 @@ exten => _X.,1,Rpt(${NODE},Pv)
 
 Si esos contextos ya existen sin una ruta `_X.`, el instalador agrega las rutas del parche dentro de la sección existente. Si ya hay una ruta `_X.` en un contexto, no la modifica ni agrega otra prioridad: la conserva y registra un aviso para que el administrador revise la integración manualmente. Antes de cambiar archivos existentes, crea `modules.conf.bak-pjsip` y/o `extensions.conf.bak-pjsip` si esos respaldos todavía no existen. Los archivos recién creados no se respaldan.
 
-Si Asterisk está activo, el postinstalador carga primero Sorcery, PJPROJECT y RTP, después los recursos base de PJSIP y finalmente el controlador de canal. Solo considera activos los módulos en estado `Running`, no `Not Running`. Reintenta automáticamente los pendientes mientras otras cargas resuelvan dependencias, sin limitarse a dos pasadas. Si deja de avanzar y faltan módulos requeridos, termina con error y muestra la respuesta de Asterisk; no declara completada la activación ni elimina la configuración o sus respaldos. `res_pjsip_publish_asterisk.so` se deshabilita con `noload`: intercambia eventos PUBLISH entre servidores y no es necesario para extensiones SIP, teléfonos PJSIP ni Listen Live. Esto evita mensajes de carga fallida del módulo opcional durante la instalación y el inicio de Asterisk. Si tu instalación necesita PUBLISH entre servidores, configura primero un Entity ID válido en Asterisk y cambia su directiva `noload` a `load` en `modules.conf`; entonces diagnostica cualquier fallo con `asterisk -rx 'core show settings'` y el registro de Asterisk. No reinicia Asterisk; si está detenido, las directivas persistentes se aplicarán al próximo inicio. Las directivas de dialplan se incorporan durante el postinstall; revisa sus avisos si existe una ruta personalizada.
+Si Asterisk está activo, el postinstalador carga primero Sorcery, PJPROJECT y RTP, después los recursos base de PJSIP y finalmente el controlador de canal. Solo considera activos los módulos en estado `Running`, no `Not Running`. Reintenta automáticamente los pendientes mientras otras cargas resuelvan dependencias, sin limitarse a dos pasadas. Si deja de avanzar y faltan módulos requeridos, termina con error y muestra la respuesta de Asterisk; no declara completada la activación ni elimina la configuración o sus respaldos. Verifica `[transport-udp]` en Asterisk y confirma con `netstat` el socket UDP de la dirección y puerto configurados. Si cambió el bind o falla alguna comprobación, ejecuta `module reload res_pjsip.so` y verifica de nuevo. Si sigue sin aparecer el socket esperado, informa la respuesta de Asterisk sin reiniciar el servicio; algunos transportes requieren un reinicio manual para cambiar de bind. El paquete Debian incluye `net-tools`, `iproute2` y la alternativa `iptables | firewalld`. `res_pjsip_publish_asterisk.so` se deshabilita con `noload`: intercambia eventos PUBLISH entre servidores y no es necesario para extensiones SIP, teléfonos PJSIP ni Listen Live. Esto evita mensajes de carga fallida del módulo opcional durante la instalación y el inicio de Asterisk. Si tu instalación necesita PUBLISH entre servidores, configura primero un Entity ID válido en Asterisk y cambia su directiva `noload` a `load` en `modules.conf`; entonces diagnostica cualquier fallo con `asterisk -rx 'core show settings'` y el registro de Asterisk. Si Asterisk está detenido, las directivas persistentes se aplicarán al próximo inicio. Las directivas de dialplan se incorporan durante el postinstall; revisa sus avisos si existe una ruta personalizada.
 
 ### Selección y sintaxis de nodos Allmon
 
@@ -217,6 +266,12 @@ La búsqueda de `allmon.ini` sigue este orden:
 Los nodos locales se obtienen de `/etc/asterisk/rpt.conf` (o `ami.rpt_config_path`), incluido el principal identificado por `<nodo> = radio@127.0.0.1/<nodo>,NONE` en `[nodes]`. Se excluyen como servidores los nodos de `privatenodes.txt` y los clasificados como privados (cuatro dígitos): no crean tablas ni opciones del selector de servidores. Sus conexiones siguen apareciendo en la tabla del nodo al que están conectadas, sea el principal u otro servidor. El principal no se elige por orden: si varias entradas no privadas cumplen la regla loopback, se registra el error de ambigüedad. Los nodos locales usan las credenciales AMI globales de Amerimon. Las entradas Allmon dirigidas a loopback o al host AMI global no sustituyen estos nodos ni sus credenciales. Las instancias de servidores remotos conservan su configuración Allmon. Esta selección se comparte entre la tabla, el sondeo de actividad y las acciones sobre nodos.
 
 En el monitor AllStarLink, la tabla del nodo principal aparece primero; las restantes se ordenan por número. La cabecera de cada tabla muestra `número - descripción - IP/hostname`; el principal conserva su etiqueta «Nodo principal» y las remotas no llevan el prefijo «Nodo remoto». La descripción procede de `astdb.txt` y la dirección del host AMI global para los nodos locales o del campo `host` de Allmon para los remotos (sin puerto). Se muestra la IP o el hostname según lo configurado, sin consultas DNS; los datos ausentes se omiten, incluso cuando el servidor está desconectado.
+
+En **Actualizar cada → Tiempo real**, el navegador abre el WebSocket `/mon/allstarlink/activity/live` en el mismo servidor y puerto que los demás WebSockets de Amerimon. Un sondeo AMI compartido consulta cada 250 ms el COS local (`NodeStat`, `SignalOnInput`) y la recepción activa de cada enlace (`SawStat`, indicador RX); las consultas de un servidor no se solapan ni bloquean las de otros servidores. El WebSocket publica el estado cada 250 ms. Si no conecta, la vista consulta ese mismo estado por HTTP cada 500 ms. El estado incluye también los nodos conectados observados por `SawStat`: al detectar un cambio, la vista vuelve a consultar solo la tabla del servidor afectado para mostrar nuevas conexiones IAX/IAXRpt o retirar las desconectadas. El resaltado y el indicador verde intermitente de la cabecera se apagan en la siguiente actualización que detecta COS/RX desactivado, sin esperar al vencimiento del historial. Los nodos configurados con COS activo también se resaltan en las tablas donde están conectados. La latencia incluye los tiempos de respuesta AMI y de red; los estados sin actualizar caducan tras tres segundos. El historial de última actividad se mantiene por separado. Al elegir otro intervalo, se detiene el monitoreo de la vista.
+
+En tiempo real, el último enlace que tuvo actividad conserva la primera posición de su tabla al cesar el audio, sin conservar el resaltado ni el indicador intermitente. Una nueva actividad tiene prioridad; el campo de orden elegido se usa para desempatar. Al salir del modo en tiempo real se recupera el orden elegido.
+
+Al cambiar de pantalla se cierra el WebSocket y se detienen los temporizadores de la vista, pero se conserva la opción de actualización durante la navegación. Al volver al monitor, si estaba seleccionado **Tiempo real**, se abre automáticamente una nueva conexión.
 
 Solo el número del nodo se muestra en negrita; la descripción y la IP/hostname usan peso normal, tanto en el principal como en los remotos.
 
@@ -460,7 +515,7 @@ El reporte de escuchas de Listen Live ya no muestra las columnas **Usuario** e *
 | --- | --- | --- |
 | `/mon/health` | Público | Salud de HTTP/DB |
 | `/mon/auth/login`, `/mon/auth/status`, `/mon/auth/setup` | Público | Inicio y configuración inicial de administrador |
-| `/mon/allstarlink/nodes`, `/mon/allstarlink/activity` | Público, token opcional | Nodos y actividad |
+| `/mon/allstarlink/nodes`, `/mon/allstarlink/activity`, `/mon/allstarlink/activity/live` | Público, token opcional | Nodos y actividad (REST y WebSocket en tiempo real) |
 | `/mon/listen-live/*` | Público, token opcional según operación | Sesiones, estado y WebSocket de audio |
 | `/mon/allmon/config` | Administrador | Leer/guardar nodos Allmon |
 | `/mon/iax-users` | Administrador | GET: mapa de usuarios por nombre; POST: crear o actualizar un usuario IAX |
