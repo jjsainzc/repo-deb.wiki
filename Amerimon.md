@@ -18,6 +18,65 @@ El verificador también permite introducir una contraseña de hasta 128 caracter
 
 La entropía mostrada se calcula a partir de las frecuencias de caracteres observadas en la contraseña. Describe la diversidad de esa muestra; no es una medida de la imprevisibilidad criptográfica del generador ni una garantía de que una clave sea segura. La generación y evaluación se realizan en el navegador; estas herramientas no envían ni guardan la contraseña en el backend de Amerimon.
 
+### Gestión y reproducción de audios
+
+Solo los administradores ven, en la cabecera de la tabla AllStarLink, el icono de **grabación/reproducción** (círculo y triángulo) para abrir **Gestión de audios en otra ventana**. Desde Gestión de audios, el icono de **tabla** abre la tabla AllStarLink. Ambos conservan descripciones emergentes y etiquetas accesibles en español e inglés. La página original permanece abierta para observar conexiones y manejar audios a la vez. Permite ventanas emergentes para el sitio si el navegador las bloquea; puede decidir abrir una pestaña en lugar de una ventana. No se transfieren credenciales: si la sesión no está recordada, puede ser necesario iniciar sesión en la nueva ventana. La ruta de audios conserva su autorización administrativa.
+
+**Administración → Gestión de audios** (`/admin/audio`) es una opción exclusiva del administrador. Permite conservar una biblioteca de audios WAV para activarlos o desactivarlos cuando sea necesario. Los archivos y estados se guardan en el backend y SQLite; cerrar sesión o cerrar la página no detiene la programación. Los audios permanecen hasta que el administrador los elimine explícitamente.
+
+- Formatos de subida: WAV, MP3, FLAC, OGG/Opus, M4A/MP4, AAC, WMA, AIFF, WebM, MKA, AMR y APE, según los códecs de FFmpeg instalado. Ya no se exige subir solo WAV: el servidor convierte a WAV PCM mono de 16 bits y 8000 Hz. Máximo 25 MiB tanto de entrada como convertido; una conversión que alcanza el límite se rechaza sin guardar un audio truncado. Se permite una conversión simultánea por servicio, con un máximo de 60 segundos. Instala `ffmpeg` antes de usar el instalador local; el paquete Debian lo declara como dependencia. Los WAV ya compatibles no necesitan conversión externa.
+- `broadcast_once`: el administrador pulsa el icono de emisión **Reproducir en Asterisk**; Asterisk inicia una emisión al nodo principal y sus estaciones enlazadas. Esta acción es puntual y no se repite por el hecho de mantener el audio activado.
+- `broadcast_silence`: cada audio activado mantiene su propio intervalo, de 1 a 10080 minutos. El backend solo emite cuando puede confirmar silencio total en todos los nodos monitorizados; si el intervalo vence mientras hay actividad, conserva la emisión pendiente hasta que todos estén en silencio. Después de emitir, inicia el siguiente intervalo. Las emisiones se serializan con una reserva persistente que dura la duración medida del archivo más dos segundos. Si Asterisk rechaza una emisión, se registra el error y se reintenta al vencer el siguiente intervalo.
+- Para distribuir el audio desde el nodo principal hacia los nodos enlazados, `duplex` debe ser distinto de 0 (modos 1–4); Amerimon valida el valor efectivo, incluso si se hereda de una plantilla. La pantalla de configuración del nodo principal permite cambiar `duplex` y ejecuta automáticamente `module reload app_rpt.so` al guardar.
+
+La programación corre en el servicio Go, no en el navegador, y continúa tras cerrar sesión o reiniciar Amerimon. El estado de reproducción evita solapamientos tras un reinicio del backend. Por defecto, los WAV se guardan bajo `astdatadir/sounds/amerimon`, según `/etc/asterisk/asterisk.conf`; los instaladores local y Debian preparan esa carpeta como `root:asterisk` con modo `2750`. Al actualizar, los instaladores copian allí los audios que estuvieran en la ruta anterior sin borrar los originales. Se puede cambiar la raíz en `audio.storage_dir` de `amerimon.yaml`; debe estar dentro de una ruta de sonidos que Asterisk busque, ser legible por Asterisk y escribible por Amerimon. `audio.poll_interval` controla el sondeo (por defecto `5s`; se admite de 1 a 60 segundos). El AMI del nodo debe permitir ejecutar el comando `rpt playback`.
+
+La modalidad de bienvenida `on_connection` ya no está disponible porque la reproducción por enlace individual no está soportada de forma segura por `app_rpt`. La migración 0013 convierte las entradas existentes de esa modalidad a `broadcast_once`, sin eliminar audios ni archivos. Los audios PCM de 8 bits previamente guardados se convierten al formato de 16 bits cuando se reproducen por primera vez.
+
+Los botones muestran iconos con descripción al pasar el cursor y etiquetas accesibles. Los auriculares (**Escuchar localmente**) descargan el WAV mediante la API autenticada para escucharlo en el navegador con su medidor, incluso si el audio está desactivado o programado. No emiten en Asterisk ni cambian la programación. El icono de emisión (**Reproducir en Asterisk**) conserva la emisión manual para audios activados de emisión única. Cambiar de escucha o salir de la pantalla libera el reproductor y su URL temporal.
+
+Durante una solicitud, las demás acciones y campos de biblioteca y grabaciones quedan bloqueados hasta terminar, también si falla. El botón que ejecuta la acción muestra el indicador y texto de proceso; la subida incluye allí el porcentaje, sin duplicarlo afuera. Los errores y avisos de finalización permanecen visibles por separado. La grabación en curso y su sondeo automático no bloquean los controles de pausa y parada.
+
+El panel, medidores, descripciones de iconos, errores y confirmaciones siguen el idioma de la cabecera, también al cambiar entre español e inglés sin salir de la pantalla. La interfaz Angular está encapsulada en `src/app/features/audio-management`; para reutilizarla en otra aplicación, consulta su README, proporciona la URL API, el traductor y una ruta con autorización administrativa.
+
+### Grabaciones del nodo principal
+
+En **Administración → Gestión de audios**, la tarjeta **Grabaciones del nodo principal** captura la mezcla del nodo y sus enlaces. No usa el micrófono del navegador ni transmite audio a las estaciones. Requiere el contexto dedicado `amerimon-record-node`, con `Rpt(nodo,Pm)` en modo monitor de solo escucha, y el transporte `listen-live-eagi`, script EAGI y listener local. Espiar únicamente el `rxchannel` de radio puede entregar silencio aunque hablen estaciones enlazadas; la grabación no usa esa fuente. El instalador añade el contexto de grabación sin modificar el contexto de radio de Listen Live ni bloques personalizados existentes. Tras actualizar backend y dialplan, detén e inicia de nuevo una captura anterior para cambiar su fuente.
+
+- Introduce un nombre y pulsa **Iniciar grabación**. Solo se permite una captura activa. El inicio se confirma después de recibir PCM de EAGI, no solo al aceptar el Originate AMI.
+- El silencio se omite automáticamente a partir de la energía del PCM (umbral RMS aproximado de −40 dBFS), con 200 ms previos y 500 ms después de cada detección. Es detección de nivel, no reconocimiento de voz: ruido por encima del umbral también se conserva. El estado muestra **Pausa automática: esperando audio** y continúa al regresar audio; la duración muestra solo lo conservado, incluidos esos márgenes.
+- **Pausar** mantiene una pausa manual aunque llegue audio. **Continuar** vuelve a habilitar la detección automática. **Detener y guardar** finaliza el WAV y cierra únicamente el canal de captura; no desconecta estaciones.
+- La captura continúa al cerrar la página o la sesión web. Los WAV PCM mono de 16 bits a 8000 Hz se guardan automáticamente en el subdirectorio privado `recordings` junto a la base SQLite del servicio (directorio `0700`, archivos `0600`). El máximo por grabación es 25 MiB, aproximadamente 27 minutos de audio conservado; al alcanzarlo, se finaliza automáticamente. Las grabaciones no se borran por antigüedad.
+- Si se interrumpe EAGI o se reinicia Amerimon, la captura no se reanuda sola. Se marca como interrumpida y se conserva el audio recibido; al arrancar se reconstruye la cabecera WAV a partir del PCM recuperado.
+- **Escuchar** descarga el WAV por la API autenticada para reproducirlo solo en el navegador. **Añadir a biblioteca** crea una copia independiente de emisión única, sin emitir ni programar automáticamente. Puedes cambiar posteriormente su modalidad e intervalo en la tarjeta de la biblioteca. **Eliminar** pide confirmación y borra solo la grabación original; no elimina una copia ya añadida a la biblioteca.
+
+La migración aditiva `0014_audio_recordings.sql` crea `audio_recordings` sin cambiar audios ni configuraciones existentes. Todas las rutas requieren administrador: `GET/POST /mon/audio/recordings`, `PATCH /mon/audio/recordings/:id` con `action: pause|resume|stop`, `GET /mon/audio/recordings/:id/file`, `DELETE /mon/audio/recordings/:id` y `POST /mon/audio/recordings/:id/library`.
+
+#### Seleccionar, escuchar y guardar un fragmento
+
+1. En la tarjeta de la biblioteca, pulsa **Configurar fragmento de emisión**. Está disponible también para audios por intervalos o desactivados. El icono de emisión manual abre el mismo cuadro.
+2. Selecciona **Elegir fragmento**. Arrastra el control izquierdo para **Inicio** y el derecho para **Final**, o escribe **Inicio (s)** y **Final (s)** con precisión de 0,001 segundos. Los controles también admiten teclado y no se cruzan. La barra resaltada muestra el tramo seleccionado. Por ejemplo, inicio 5 y final 20 selecciona 15 segundos.
+3. Para comprobarlo sin transmitir, pulsa los auriculares **Escuchar selección** dentro del cuadro y después reproducir en el reproductor que aparece. Incluye medidor de nivel y reproduce solo el tramo seleccionado; con **Audio completo** reproduce todo.
+4. Pulsa el disquete **Guardar cambios** para recordar los límites sin emitir. El icono **Reproducir en Asterisk** guarda y después solicita la emisión; solo está disponible si el audio está activado en modo manual. **Cancelar** cierra sin guardar las ediciones pendientes.
+
+La escucha del cuadro es exclusivamente local: no guarda límites ni transmite a Asterisk. Al cambiar los límites o la opción completo/fragmento se detiene y oculta la escucha anterior; pulsa de nuevo **Escuchar selección** para cargar la nueva selección. Al cerrar el cuadro se detiene y libera el audio.
+
+Cuando un audio tiene límites guardados, su tarjeta muestra **Fragmento seleccionado** resaltado, con inicio, final y duración. Los límites se mantienen al recargar o reiniciar y se aplican tanto a las emisiones manuales como a cada emisión por intervalos, sin cambiar cuándo toca la próxima emisión.
+
+Para quitar la selección, pulsa **Restablecer audio completo** y después **Guardar cambios**. La tarjeta vuelve a indicar **Audio completo**. Restablecer y cancelar no cambia los límites guardados.
+
+El archivo de la biblioteca nunca se recorta: los auriculares de la tarjeta y la descarga siguen ofreciendo el audio completo. Solo la escucha dentro del cuadro y las emisiones usan el fragmento. La migración aditiva `0015_audio_segments.sql` guarda `start_ms` y `end_ms` por pista; los audios existentes siguen completos hasta guardar una selección. El servidor genera un WAV temporal para cada emisión del fragmento y reserva la reproducción por su duración más dos segundos; elimina el temporal un minuto después del tiempo previsto de reproducción mientras el servicio sigue activo.
+
+#### Descarga de audios
+
+El icono **Descargar WAV** está disponible en la biblioteca, incluso para audios desactivados o programados, y en grabaciones finalizadas con audio. Descarga mediante la API autenticada sin emitir ni modificar activaciones o intervalos. Se entrega el WAV almacenado compatible con Asterisk, no el archivo comprimido original; la conversión no conserva ese original. Durante la descarga el botón muestra **Descargando...** y bloquea otras acciones hasta completar la solicitud.
+
+#### Medidores de señal
+
+- **Nivel de entrada de grabación:** mide la energía RMS del PCM recibido del nodo, incluso durante la pausa manual. Se actualiza cada 500 ms mientras existe una captura activa. No representa necesariamente audio guardado: los silencios se omiten y la pausa manual descarta audio.
+- **Nivel de reproducción:** mide el WAV escuchado en el navegador mediante Web Audio, con muestreo cada 50 ms, tanto en grabaciones como en biblioteca. Se reinicia al pausar o terminar. No mide la salida de Asterisk ni el volumen físico de los altavoces.
+- La escala va de −60 a 0 dBFS, con zonas verde, amarilla y roja; 0 dBFS es el máximo digital. El mínimo visual es −60 dBFS. La entrada vuelve al mínimo si no llegan muestras recientes. No se requiere permiso de micrófono. Si el navegador no permite iniciar el medidor, se muestra un error explícito.
+
 ## 2. Componentes y puertos
 
 | Componente | Dirección predeterminada | Uso |
@@ -52,6 +111,9 @@ El puerto `8086` debe estar libre al iniciar Amerimon. El proceso EAGI y la cone
 | `app_settings` | Título y subtítulo de cabecera |
 | `terminal_credentials` | Credenciales SSH cifradas por destino |
 | `asterisk_operation_logs` | Operaciones Asterisk, resultado y diagnóstico |
+| `audio_tracks` | Biblioteca, formato, activación y duración calculada de los audios |
+| `audio_broadcast_schedules` | Intervalo y próximas/últimas reproducciones programadas |
+| `audio_playback_state` | Reserva persistente para evitar solapamientos de audio |
 
 ## 4. Instalación Debian
 
@@ -135,6 +197,7 @@ En **Admin → Nodo principal** están disponibles las funciones equivalentes a 
 - **Número:** cambia el número público del nodo principal identificado en `rpt.conf`. Este monitor exige un nodo principal público (4 a 6 dígitos sin comenzar por 0 o 1); los nodos privados se administran como conexiones, no como principal. Se rechazan números ya configurados y formularios abiertos para un principal que haya cambiado.
 - **Contraseña:** es la contraseña de registro obtenida del portal AllStarLink, no la de Amerimon ni la de AMI. Solo el administrador puede recuperar la contraseña actual, que aparece oculta y puede mostrarse con el botón del ojo. Se prioriza el registro HTTP activo y, si falta, el registro IAX. La respuesta no se almacena en caché; la contraseña no se guarda en el almacenamiento del navegador ni en los registros. Utiliza HTTPS y un dispositivo de confianza. Dejar el campo sin cambios o vacío conserva la actual; una nueva contraseña admite entre 6 y 128 letras, números, guion y guion bajo.
 - **Indicativo:** actualiza `idrecording = |iINDICATIVO` directamente en la sección principal, conservando las plantillas. Un `idrecording` heredado o basado en un archivo de audio no se presenta como un indicativo editable: introduce el indicativo que quieras utilizar.
+- **Dúplex:** permite configurar `duplex` (0–4) directamente en la sección del nodo principal; si el valor se heredaba de una plantilla, se agrega una anulación local sin modificar la plantilla. Las opciones son: 0, semidúplex sin telemetría ni hang time (full duplex con `linktolink=yes`; recomendado para controlador externo multiport; comentar `idrecording` e `idtalkover` también suprime IDs); 1, semidúplex con telemetría y hang time, sin repetir audio (recomendado para nodo simplex); 2, full duplex con telemetría y hang time (recomendado para repetidor); 3, full duplex con telemetría y hang time, sin repetir audio; 4, full duplex con telemetría y hang time, repite audio solo con autopatch inactivo. Para emitir audio global a nodos enlazados, `duplex` debe ser distinto de 0 (modos 1–4).
 - **Acceso:** permite agregar, actualizar y eliminar números o indicativos en `allowlist/<principal>` y `denylist/<principal>` de AstDB, con un motivo opcional. Los cambios se aplican inmediatamente mediante AMI. Sin entradas no hay restricciones de estas listas. Una lista de permitidos limita los nodos admitidos; los bloqueados se rechazan. Los motivos admiten hasta 200 caracteres, sin comillas dobles, barras inversas ni caracteres de control.
 - **Acceso AMI:** antes de las listas de acceso se puede cambiar el `secret` del usuario AMI ya configurado en `ami.user`, la dirección `bindaddr` de `[general]` y, opcionalmente, añadir redes `permit`/`deny` a esa misma stanza. El secret aparece enmascarado y puede mostrarse con el botón del ojo. Las redes IPv4 aceptan IP/prefijo o IP/máscara; Amerimon calcula la red normalizada. Las reglas existentes son de solo conservación: la pantalla agrega, pero no elimina ni reemplaza opciones personalizadas. Se rechaza cualquier `deny` que abarque loopback o la dirección del backend y se agrega permiso explícito de loopback al restringir con `permit`. Si no se puede resolver la dirección AMI del backend, no se aplican cambios de ACL.
 - Esta edición crea respaldos `.amerimon.bak` de `manager.conf`, `amerimon.yaml` y `amerimon.env`; actualiza `ami.host`, `ami.user` y la referencia segura `ami.secret: ${AMI_SECRET}` en el YAML, y mantiene el valor secreto en el archivo de entorno con permisos existentes. El servicio instalado indica explícitamente la ruta `/etc/amerimon/amerimon.env`; en instalaciones personalizadas, define `AMERIMON_ENV_FILE` con la ruta del archivo de entorno usado por el proceso. Al usar un `bindaddr` concreto, el host AMI del YAML se sincroniza con esa dirección; con `0.0.0.0` o `::` se conserva el host actual. Luego ejecuta `manager reload` (sin reiniciar Asterisk) y comprueba una nueva conexión AMI. Si la autenticación falla, intenta restaurar los archivos y recargar la configuración previa. No reinicies Asterisk si se informa un fallo de restauración.
@@ -145,7 +208,7 @@ Las definiciones editadas deben estar directamente en esos archivos: no se reesc
 
 Antes de modificar archivos se generan respaldos adyacentes `*.amerimon.bak` con permisos `0600`; contienen contraseñas y no deben publicarse ni copiarse a ubicaciones accesibles por HTTP. Se conserva el último respaldo de cada archivo. Si falla el guardado o la migración de listas, se intenta restaurar la configuración anterior y se informa explícitamente si alguna restauración falla. No reinicies Asterisk si se ha notificado un fallo de restauración: revisa los respaldos primero.
 
-**Guardar no reinicia ni recarga Asterisk.** Tras verificar los datos, reinícialo manualmente desde **Sistema**. El reinicio interrumpe los enlaces y las escuchas activas. Si cambiaste el número y usas Allmon3, reinicia también Allmon3 manualmente. Durante el intervalo previo al reinicio, Asterisk aún utiliza su identidad anterior; aplica los cambios en una ventana de mantenimiento.
+**Guardar recarga `app_rpt.so` automáticamente** mediante AMI con `module reload app_rpt.so`; no reinicia Asterisk. La pantalla confirma el guardado solo si AMI acepta la recarga. Si la recarga falla, los archivos ya están guardados con sus respaldos `.amerimon.bak`; revisa los registros de Asterisk y no repitas cambios de identidad hasta confirmar qué configuración está activa. Si cambiaste el número y usas Allmon3, reinicia Allmon3 manualmente. Programa los cambios en una ventana de mantenimiento y considera su impacto en la operación del nodo.
 
 Los botones **Vaciar permitidos** y **Vaciar denegados** eliminan exclusivamente las entradas de la lista elegida del nodo principal, previa confirmación, sin tocar la otra lista ni otros nodos. El cambio es inmediato y no tiene deshacer. Vaciar permitidos elimina la restricción a los nodos autorizados; la lista de denegados sigue aplicándose. Si falla una eliminación, se informa que el vaciado puede ser parcial y debe recargarse la lista.
 
@@ -546,6 +609,10 @@ El reporte de escuchas de Listen Live ya no muestra las columnas **Usuario** e *
 | `/mon/pjsip-users/:id` | Administrador | DELETE: eliminar endpoint y sus objetos auth/AOR exclusivos |
 | `/mon/asterisk/commands` | Administrador | Listar y ejecutar acciones Asterisk |
 | `/mon/asterisk/logs` | Administrador | Últimas 500 operaciones por defecto, máximo 2000 |
+| `/mon/audio/tracks/:id/file` | Administrador | GET: WAV autenticado para escucha local, sin emitir ni cambiar la programación |
+| `/mon/audio/tracks` | Administrador | GET: biblioteca; POST: subir audio y convertir a WAV |
+| `/mon/audio/tracks/:id` | Administrador | PATCH: editar modalidad/activación; DELETE: eliminar audio |
+| `/mon/audio/tracks/:id/play` | Administrador | Iniciar emisión única |
 | `/mon/allstarlink/connections/history` | Administrador | Historial de conexiones |
 | `/mon/system-info` | Administrador | Sistema, CPU, memoria, discos, red, temperatura, voltaje y Asterisk |
 | `/mon/site-settings` | GET público; PUT administrador | Título/subtítulo de cabecera |
@@ -566,6 +633,10 @@ sudo journalctl -u amerimon -f | grep 'asterisk:'
 No se guardan `AMI_SECRET`, contraseñas ni tokens. El endpoint y la página de registros están restringidos al administrador. La lista ofrece hasta 2000 eventos; no hay purga automática en la aplicación, así que la base debe incluirse en la política de respaldo/retención.
 
 Este historial cubre las acciones del panel de comandos/conexiones y los intentos de inicio/parada de Listen Live (`listen_start`, `listen_stop`), incluidos los errores AMI. Un inicio correcto indica que AMI aceptó `Originate`, no que ya llegue audio. No reemplaza los logs de Asterisk.
+
+La gestión de audios registra emisiones únicas y programadas y errores AMI. El tiempo de espera entre reproducciones se calcula de la duración WAV verificada y se mantiene en `audio_playback_state`.
+
+La gestión de audios registra emisiones únicas y programadas y errores AMI. El tiempo de espera entre reproducciones se calcula de la duración WAV verificada y se mantiene en `audio_playback_state`.
 
 ### Diagnóstico de Listen Live en Raspberry Pi (Debian 12 y 13)
 
