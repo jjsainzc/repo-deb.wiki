@@ -8,6 +8,32 @@ Este manual describe el árbol de código actual. La versión Debian publicada d
 
 Amerimon consulta Asterisk mediante AMI. Su postinstalador prepara los módulos y contextos necesarios para Listen Live. El administrador puede cambiar explícitamente la identidad y las listas de acceso del nodo principal, así como administrar usuarios IAX y extensiones PJSIP desde sus páginas específicas. No se reconfiguran automáticamente los demás nodos ni los usuarios de telefonía.
 
+### Configuración de EchoLink
+
+El control del módulo y su estado utilizan el CLI local (`asterisk -rx`), no la acción AMI `Command`, que bloquea `module load` y `module unload`. El servicio requiere acceso al ejecutable y al socket de control de Asterisk. Solo ejecuta comandos fijos de EchoLink, con tiempo límite; no acepta comandos arbitrarios del navegador.
+
+Al entrar, el estado actual de `chan_echolink.so` se destaca en un recuadro verde si está cargado o rojo si está descargado, con texto explícito. Indica el estado del módulo, no una conexión activa con otro cliente. Se actualiza al confirmar una activación/desactivación o pulsar **Actualizar**.
+
+**Importante: las conexiones EchoLink entrantes también están sujetas a las listas de acceso del nodo.** Con `context=radio-secure`, pasan por el mismo contexto que las conexiones AllStarLink. Si `allowlist/<nodo-destino>` contiene entradas, solo se permiten los números incluidos; si está vacía, se permiten salvo los incluidos en `denylist/<nodo-destino>`. Una coincidencia en allowlist tiene prioridad sobre denylist. Para EchoLink, utiliza el número de conexión con prefijo `3`: el cliente EchoLink `626066` se registra como `3626066` en las listas del nodo destino. Un cliente puede conectar hacia afuera y ser rechazado al intentar entrar, porque la entrada sí evalúa estas reglas. El patch de `peerip` no elimina ni evita este control.
+
+El postinstall aplica `echolink-peerip.awk` únicamente a las consultas estándar de `peerip` de `[radio-secure]`: IAX2/SIP consultan la IP, mientras EchoLink continúa sin consultar esa propiedad ni recibir una IP local ficticia. Conserva la lógica de listas existente y los demás contextos. Si cambia el archivo, crea `.bak-echolink-peerip`, conserva propietario/permisos y utiliza la recarga de dialplan del postinstall, sin reiniciar Asterisk. La aplicación es idempotente y rechaza secciones duplicadas o modificaciones parciales. No garantiza por sí sola una conexión EchoLink entrante.
+
+La activación permanente admite asignaciones `load =` y `load =>` en `modules.conf`. Cambia la misma línea de EchoLink entre `load` y `noload`, conservando formato, comentario y posición. Si hay duplicados de EchoLink, conserva únicamente esa línea; solo añade una entrada si no existe ninguna. Los demás módulos no cambian.
+
+En **Radio y ubicación**, **Obtener coordenadas del navegador** solicita permiso y rellena latitud y longitud con la ubicación del dispositivo del administrador, no del servidor. Requiere HTTPS o localhost. Comprueba que corresponde a la estación; puedes corregir los valores manualmente. No guarda ni aplica automáticamente: pulsa **Guardar** después de revisarlos. Si se deniega el permiso o falla la consulta, se muestra el error y se conservan los valores anteriores.
+
+Las directivas opcionales `#tryinclude` que apuntan a un archivo ausente, sin comodines, no bloquean el formulario y se conservan al guardar. Si el archivo incluido existe o no se puede verificar su ausencia, la edición se bloquea para no ignorar opciones que Asterisk podría estar aplicando.
+
+En **Más opciones → Configuración de EchoLink** (`/admin/echolink`), un administrador puede editar las secciones `elN` existentes de `echolink.conf`. Los archivos se buscan en el mismo directorio que el `rpt.conf` configurado (normalmente `/etc/asterisk`). La pantalla está encapsulada en `src/app/home/admin/echolink`; utiliza el servicio de traducciones, los controles compartidos y la API administrativa de Amerimon. El campo **Mensaje de conexión** ocupa una fila completa de la cuadrícula del formulario.
+
+1. Selecciona la sección y revisa identidad, radio y servidores. `node` es el número EchoLink; `astnode` se guarda con el número del nodo principal actual. La contraseña no se incluye en la consulta inicial: pulsa el ojo con el campo vacío para consultar la guardada, o escribe una nueva y usa el ojo para verla u ocultarla. La consulta requiere acceso de administrador, verifica la revisión del archivo y no permite caché; utiliza HTTPS. Dejar el campo vacío al guardar conserva la contraseña existente.
+2. **Guardar** crea un respaldo `.amerimon.bak` con permisos `0600` y actualiza únicamente la sección seleccionada, conservando opciones desconocidas y otras secciones. Un cambio externo del archivo o del nodo principal exige recargar antes de guardar. Los includes y las secciones ambiguas requieren edición manual.
+3. **Activar** ejecuta `module load chan_echolink.so`; **Desactivar**, `module unload -f chan_echolink.so`, tanto en modo temporal como permanente, tras confirmación. La descarga forzada corta conexiones y puede afectar la estabilidad de Asterisk si el módulo está en uso; la confirmación advierte este riesgo. Se verifica después que el módulo ya no esté cargado. Si se marca **Cambio permanente**, además se cambia la misma línea a `noload` en `[modules]` de `modules.conf`. Sin marcarlo, el archivo no cambia. No se reinicia Asterisk.
+4. Guardar no aplica automáticamente la configuración. Para un módulo ya activo, solicita **Aplicar configuración: recargar módulo** y confirma. Si Asterisk no admite la recarga, rechaza la descarga o no confirma el estado esperado, se muestra el error. Un cambio permanente ya guardado permanece aunque falle la operación del módulo: revisa el archivo y los registros antes de reintentar.
+5. **Verificar puertos** prueba conexiones TCP salientes a los servidores configurados en el puerto **5200** y comprueba sockets locales UDP **5198 y 5199**. No demuestra acceso desde Internet ni identifica al propietario de esos sockets.
+
+**La visibilidad de los puertos en Internet no es responsabilidad de Amerimon.** Router, NAT, firewall y restricciones del proveedor corresponden al administrador. Amerimon no abre puertos ni cambia reglas de red. Estas comprobaciones tampoco sustituyen una prueba de conexión y audio con un cliente EchoLink externo. La configuración del modo de telemetría para emitir audios sigue siendo independiente (véase la sección de audio).
+
 ### Herramientas públicas de contraseñas
 
 El enlace **Herramientas de contraseñas** del encabezado abre una sola página (`/password-tools`) con el generador y el verificador. Las antiguas rutas `/password-generator` y `/password-meter` redirigen a esa página.
@@ -26,8 +52,14 @@ Solo los administradores ven, en la cabecera de la tabla AllStarLink, el icono d
 
 - Formatos de subida: WAV, MP3, FLAC, OGG/Opus, M4A/MP4, AAC, WMA, AIFF, WebM, MKA, AMR y APE, según los códecs de FFmpeg instalado. Ya no se exige subir solo WAV: el servidor convierte a WAV PCM mono de 16 bits y 8000 Hz. Máximo 25 MiB tanto de entrada como convertido; una conversión que alcanza el límite se rechaza sin guardar un audio truncado. Se permite una conversión simultánea por servicio, con un máximo de 60 segundos. Instala `ffmpeg` antes de usar el instalador local; el paquete Debian lo declara como dependencia. Los WAV ya compatibles no necesitan conversión externa.
 - `broadcast_once`: el administrador pulsa el icono de emisión **Reproducir en Asterisk**; Asterisk inicia una emisión al nodo principal y sus estaciones enlazadas. Esta acción es puntual y no se repite por el hecho de mantener el audio activado.
-- `broadcast_silence`: cada audio activado mantiene su propio intervalo, de 1 a 10080 minutos. El backend solo emite cuando puede confirmar silencio total en todos los nodos monitorizados; si el intervalo vence mientras hay actividad, conserva la emisión pendiente hasta que todos estén en silencio. Después de emitir, inicia el siguiente intervalo. Las emisiones se serializan con una reserva persistente que dura la duración medida del archivo más dos segundos. Si Asterisk rechaza una emisión, se registra el error y se reintenta al vencer el siguiente intervalo.
+- `broadcast_silence`: cada audio activado mantiene su propio intervalo, de 1 a 10080 minutos. Se comprueban el COS de radio y la recepción de enlaces RPT/IAX y SIP en todos los nodos monitorizados, incluido obligatoriamente el principal. Se requieren observaciones de silencio separadas por al menos cinco segundos y una nueva comprobación tras preparar el audio, antes de solicitar la emisión. Actividad o respuestas AMI inválidas aplazan el envío; la emisión vencida permanece pendiente. La reserva persistente actualiza la próxima fecha antes de enviar, en la misma transacción que el bloqueo de reproducción, para impedir que dos ciclos reclamen la misma emisión. Solo se intenta un audio por ciclo. Si la comprobación final detecta actividad, se cancela la reserva y se conserva la fecha pendiente. La reserva dura la duración seleccionada más dos segundos; si Asterisk rechaza la emisión, se registra el error y se espera al siguiente intervalo.
 - Para distribuir el audio desde el nodo principal hacia los nodos enlazados, `duplex` debe ser distinto de 0 (modos 1–4); Amerimon valida el valor efectivo, incluso si se hereda de una plantilla. La pantalla de configuración del nodo principal permite cambiar `duplex` y ejecuta automáticamente `module reload app_rpt.so` al guardar.
+
+**EchoLink:** `rpt playback` también depende del modo de telemetría del enlace EchoLink. En app_rpt 3.10.8, el modo predeterminado bajo demanda puede dejar el enlace sin transmitir el archivo aunque sí lo reciban los enlaces AllStarLink. El postinstall compartido por la instalación local y el paquete Debian configura `echolinkdefault = 1` en la plantilla `[node-main](!)`, si existe, y en las secciones de `rpt.conf` indicadas por `astnode` en las secciones `elN` de `echolink.conf`. Los nodos que heredan la plantilla usan ese valor salvo que tengan uno propio; los nodos que coinciden con `astnode` se configuran explícitamente. Conserva el original en `rpt.conf.bak-echolink-telemetry` y recarga `app_rpt.so` si Asterisk está disponible. **Desconecta y reconecta los enlaces EchoLink** para que adopten el valor; el instalador no los desconecta automáticamente. Si Asterisk no estaba activo, recarga primero `app_rpt.so`. Este ajuste habilita también otra telemetría hacia EchoLink; no equivale a activar solo los archivos de la biblioteca. No hace falta activar toda la telemetría local ni reiniciar Asterisk. La prueba en 616262 confirmó recepción audible en EchoLink y un aumento de `Tx Audio` de 0 a 104 con un archivo de cinco segundos.
+
+La resolución del principal usa los mismos nodos que el monitor: si no hay Allmon, obtiene los nodos locales de `rpt.conf` y las credenciales AMI configuradas. No requiere crear Allmon para emitir en el Asterisk local de ese servidor; si el principal no está monitorizado o AMI está incompleto, no emite y registra el error. En una instalación en otro servidor, «principal» es el definido por su propio `rpt.conf`, no el principal de otro equipo.
+
+Estas comprobaciones son sondeos, no un bloqueo de las estaciones: no garantizan detectar una transmisión que empieza entre consultas ni impiden que alguien hable después de iniciada la emisión. `rpt playback` no cancela automáticamente el audio ante una nueva conversación.
 
 La programación corre en el servicio Go, no en el navegador, y continúa tras cerrar sesión o reiniciar Amerimon. El estado de reproducción evita solapamientos tras un reinicio del backend. Por defecto, los WAV se guardan bajo `astdatadir/sounds/amerimon`, según `/etc/asterisk/asterisk.conf`; los instaladores local y Debian preparan esa carpeta como `root:asterisk` con modo `2750`. Al actualizar, los instaladores copian allí los audios que estuvieran en la ruta anterior sin borrar los originales. Se puede cambiar la raíz en `audio.storage_dir` de `amerimon.yaml`; debe estar dentro de una ruta de sonidos que Asterisk busque, ser legible por Asterisk y escribible por Amerimon. `audio.poll_interval` controla el sondeo (por defecto `5s`; se admite de 1 a 60 segundos). El AMI del nodo debe permitir ejecutar el comando `rpt playback`.
 
@@ -168,6 +200,94 @@ Las configuraciones `amerimon.env` y `amerimon.yaml` se instalan como `config|no
 `sources.privatenodes_path` usa `/var/lib/asterisk/privatenodes.txt` de forma predeterminada. Al iniciar, Amerimon conserva el archivo ya existente en la ruta configurada; si está en otra ubicación y el predeterminado aún no existe, crea un enlace simbólico hacia él. Si se usa la ruta predeterminada y falta o está vacía, busca primero archivos con contenido en `/etc/allmon3/privatenodes.txt` y `/var/www/html/supermon/privatenodes.txt`, enlazándolos para mostrar y editar los nodos existentes sin duplicarlos. Nunca reemplaza un archivo con datos ni un enlace existente. Si no hay ningún archivo previo, crea el predeterminado. El administrador puede editar, agregar y borrar líneas desde **Nodos privados**; al guardar se conservan los permisos y el grupo del archivo compartido. El servicio de producción, ejecutado como root, conserva además su propietario; en desarrollo sin privilegios, el reemplazo puede pasar al usuario del proceso y se registra esta situación en el log. Cada registro usa `nodo|indicativo|descripción|ubicación`.
 
 Las actualizaciones no reemplazan `/etc/amerimon/allmon.ini`: el instalador lo crea solo si falta. El editor de nodos Allmon conserva las secciones que no administra y genera una copia `.amerimon.bak` antes de guardar.
+
+### Nodos privados: catálogo y configuración de Asterisk
+
+**Admin → Nodos privados** contiene dos editores en la misma pantalla:
+
+- **Catálogo:** líneas de `privatenodes.txt` con formato `nodo|indicativo|descripción|ubicación`. Mantiene los datos descriptivos para AstDB.
+- **Nodos privados en rpt.conf:** listado de secciones y entradas de cuatro dígitos del archivo indicado por `ami.rpt_config_path` (por defecto `/etc/asterisk/rpt.conf`). Permite crear, editar en una tarjeta emergente y eliminar con confirmación.
+
+Los guardados son independientes. Crear un nodo en `rpt.conf` no agrega una línea al catálogo; borrar una línea del catálogo tampoco elimina la sección de Asterisk. Mantén ambos registros desde sus respectivos editores cuando necesites descripción y configuración del mismo nodo. Los nodos privados no se convierten en el principal; por defecto no generan tablas de servidores del monitor.
+
+Cada fila del listado tiene **Mostrar como servidor en AllStarLink**, desactivado por defecto. Marca o desmarca los nodos y pulsa **Guardar cambios**, como en el listado Allmon. El guardado se habilita solo con cambios y conserva la selección si falla la solicitud. Un nodo marcado obtiene una tabla propia y aparece en el selector de servidores locales, con las credenciales AMI globales; su categoría privada y la elección del principal no cambian. Se aplica en la próxima actualización del monitor tanto con Allmon como sin él. Desmarcarlo no desconecta sus enlaces: solo retira su tabla y opción de servidor.
+
+La tarjeta separa el número y `rxchannel` de la casilla y su ayuda. Los botones son iconos: disquete para **Guardar cambios**, edición para **Editar** y papelera para **Eliminar**. Incluyen ayuda al pasar el puntero y etiquetas accesibles traducidas; el disquete muestra un indicador de actividad mientras guarda.
+
+La preferencia se guarda como comentario `; amerimon_show_as_server = yes` dentro de la sección del nodo en `rpt.conf`, no como parámetro de Asterisk ni en la plantilla. Se retira al desmarcar; eliminar el nodo también elimina la preferencia. La API incluye el booleano `show_as_server` en cada nodo de `GET/PUT /mon/private-nodes/rpt`.
+
+#### Crear o editar un nodo
+
+1. Selecciona **Agregar nodo privado** o **Editar** en el listado de `rpt.conf`.
+2. Para un nodo nuevo introduce un número de exactamente cuatro dígitos. El número no se cambia al editar un nodo existente.
+3. Define el `rxchannel` y modifica los parámetros que corresponda. El formulario nuevo precarga los valores del ejemplo 1998:
+
+   | Parámetro | Valor inicial |
+   | --- | --- |
+   | `rxchannel` | `USRP/127.0.0.1:34001:32001` |
+   | `duplex` | `0` |
+   | `hangtime` | `0` |
+   | `althangtime` | `0` |
+   | `holdofftelem` | `1` |
+   | `telemdefault` | `0` |
+   | `telemdynamic` | `0` |
+   | `linktolink` | `no` |
+   | `nounkeyct` | `1` |
+   | `totime` | `180000` |
+
+   Estos valores son editables, no una configuración universal para todo hardware. No se activa el `startup_macro` comentado del ejemplo.
+4. El combo **Parámetro** recoge las asignaciones activas de `[node-main]` que no están ya configuradas en el nodo; `rxchannel` tiene su propio campo y no se ofrece otra vez. Al seleccionar, se precarga el valor de la plantilla y se muestran los comentarios inmediatamente anteriores y el comentario de la misma línea, si existen. **Agregar sobrescritura** añade el valor a la sección del nodo, sin cambiar la plantilla.
+5. **Escribir otro parámetro…** permite introducir un nombre personalizado formado por letras, números o guion bajo y su valor. No admite parámetros repetidos. Los parámetros ya presentes se editan en sus campos.
+6. **Guardar cambios** se habilita al modificar el formulario; volver a los valores originales lo deshabilita. **Cancelar** descarta la edición de la tarjeta sin escribir archivos.
+
+La interfaz está traducida al español y al inglés. La documentación recogida del archivo se muestra como texto en su idioma original, sin traducción automática; si no hay comentarios, se indica que falta la descripción. La extracción del combo se limita a las asignaciones activas de `[node-main]` en el archivo principal: no incluye parámetros comentados ni resuelve archivos incluidos o plantillas heredadas.
+
+#### Ayuda y validación de rxchannel
+
+Los ejemplos aparecen dentro de la tarjeta, junto al campo:
+
+| Canal de ejemplo | Uso |
+| --- | --- |
+| `Local/pseudo` | Sin radio (hub) |
+| `SimpleUSB/1999` | SimpleUSB |
+| `Radio/1999` | USBRadio (DSP) |
+| `Voter/1999` | Dispositivo RTCM |
+| `Pi/1` | Raspberry Pi PiTA |
+| `Dahdi/1` | Tarjeta PCI Quad |
+| `Beagle/1` | BeagleBoard |
+| `USRP/127.0.0.1:34001:32001` | Interfaz GNU Radio USRP |
+
+Adapta el dispositivo y los puertos al servidor. El controlador elegido debe estar disponible y habilitado en Asterisk; este editor no modifica `modules.conf`. No se permiten números o `rxchannel` repetidos. También se rechaza el mismo par de puertos USRP, incluso si cambia el host, y se comparan los canales definidos directamente en secciones de nodos públicos. La comprobación no resuelve canales heredados o incluidos y no prueba la disponibilidad física del dispositivo.
+
+Los nodos nuevos se agregan como `[<nodo>](node-main)` y reciben la entrada `<nodo> = radio@127.0.0.1/<nodo>,NONE` en `[nodes]`. Las entradas, cabeceras, comentarios y parámetros existentes se conservan al editar; solo se sobrescriben los valores enviados y se agregan los que faltan. Omitir un parámetro no lo borra. **Eliminar** quita la sección completa del nodo, incluidas sus personalizaciones, y su entrada en `[nodes]`; no elimina archivos de otros controladores ni referencias externas.
+
+Antes de guardar se comprueba que los números de los nodos privados no coincidan con ningún ID de sección PJSIP (endpoints, auth, AOR o plantillas). Se consulta `ami.pjsip_config_path`, o `pjsip.conf` en el directorio de `rpt.conf` si no está configurado. Se recorren `#include` y `#tryinclude`, incluidos comodines; las rutas relativas se resuelven desde el directorio de la configuración principal PJSIP. Un conflicto devuelve HTTP 409 sin escribir, respaldar ni recargar. Errores de lectura, includes obligatorios ausentes, ciclos o directivas no admitidas como `#exec` bloquean el guardado con un error de verificación; un `#tryinclude` sin archivos es válido. Esta comprobación se ejecuta al guardar los nodos privados, no al crear extensiones desde el editor PJSIP.
+
+#### Guardado, respaldo y recarga
+
+Antes de modificar `rpt.conf`, se crea `rpt.conf.amerimon.bak` (o el nombre configurado seguido de `.amerimon.bak`) con permisos `0600`. El respaldo se actualiza con el contenido anterior en cada guardado que cambia el archivo. La escritura conserva permisos, propietario y grupo del destino y respeta los enlaces simbólicos; el servicio necesita permisos para leer, respaldar y reemplazar el archivo.
+
+Tras guardar o eliminar se ejecuta por AMI `module reload app_rpt.so`. Amerimon exige una respuesta de recarga satisfactoria y consulta después `module show like app_rpt.so`; informa éxito solo si el módulo aparece cargado. No reinicia Asterisk. Si la recarga o su verificación fallan, se muestra un error y la configuración puede haber quedado guardada: revisa los registros y el archivo antes de reintentar. No hay restauración automática por un fallo de AMI.
+
+Para un diagnóstico manual en el servidor:
+
+```bash
+sudo asterisk -rx 'module reload app_rpt.so'
+sudo asterisk -rx 'module show like app_rpt.so'
+```
+
+Que el módulo esté cargado no demuestra que cada nodo haya adoptado todos sus valores ni que tenga audio; comprueba también el funcionamiento de las conexiones y del canal elegido.
+
+La API requiere JWT con rol administrador:
+
+| Método y ruta | Contenido |
+| --- | --- |
+| `GET /mon/private-nodes` | Ruta, permisos y líneas del catálogo |
+| `PUT /mon/private-nodes` | Guarda `{ "lines": [...] }` |
+| `GET /mon/private-nodes/rpt` | `path`, `nodes`, `template_settings` y `template_descriptions` |
+| `PUT /mon/private-nodes/rpt` | Guarda `{ "nodes": [...] }`; cada nodo tiene `id`, `rxchannel` y `settings` |
+
+El PUT de `rpt.conf` envía el conjunto completo de nodos privados: los ausentes se eliminan. Evita editar simultáneamente desde varios navegadores; recarga la lista antes de trabajar con una configuración modificada fuera del editor. Una respuesta satisfactoria incluye `reloaded: true` y `module_loaded: true`. Las pruebas automatizadas usan archivos temporales y AMI simulado, sin recargar el Asterisk real.
 
 ### Control de acceso: nodos e indicativos
 
@@ -342,7 +462,7 @@ La búsqueda de `allmon.ini` sigue este orden:
 3. `/var/www/html/supermon/allmon.ini`.
 4. `sources.allmon_ini_own_path`; predeterminado `/etc/amerimon/allmon.ini`.
 
-Los nodos locales se obtienen de `/etc/asterisk/rpt.conf` (o `ami.rpt_config_path`), incluido el principal identificado por `<nodo> = radio@127.0.0.1/<nodo>,NONE` en `[nodes]`. Se excluyen como servidores los nodos de `privatenodes.txt` y los clasificados como privados (cuatro dígitos): no crean tablas ni opciones del selector de servidores. Sus conexiones siguen apareciendo en la tabla del nodo al que están conectadas, sea el principal u otro servidor. El principal no se elige por orden: si varias entradas no privadas cumplen la regla loopback, se registra el error de ambigüedad. Los nodos locales usan las credenciales AMI globales de Amerimon. Las entradas Allmon dirigidas a loopback o al host AMI global no sustituyen estos nodos ni sus credenciales. Las instancias de servidores remotos conservan su configuración Allmon. Esta selección se comparte entre la tabla, el sondeo de actividad y las acciones sobre nodos.
+Los nodos locales se obtienen de `/etc/asterisk/rpt.conf` (o `ami.rpt_config_path`), incluido el principal identificado por `<nodo> = radio@127.0.0.1/<nodo>,NONE` en `[nodes]`. Se excluyen por defecto como servidores los nodos de `privatenodes.txt` y los clasificados como privados (cuatro dígitos). Los privados locales de cuatro dígitos marcados **Mostrar como servidor en AllStarLink** sí crean su tabla y opción en el selector. Sus conexiones siguen apareciendo en la tabla del nodo al que están conectadas, sea el principal u otro servidor. El principal no se elige por orden ni por esta casilla: si varias entradas no privadas cumplen la regla loopback, se registra el error de ambigüedad. Los nodos locales usan las credenciales AMI globales de Amerimon. Las entradas Allmon dirigidas a loopback o al host AMI global no sustituyen estos nodos ni sus credenciales. Las instancias de servidores remotos conservan su configuración Allmon. Esta selección se comparte entre la tabla, el sondeo de actividad y las acciones sobre nodos.
 
 En el monitor AllStarLink, la tabla del nodo principal aparece primero; las restantes se ordenan por número. La cabecera de cada tabla muestra `número - descripción - IP/hostname`; el principal conserva su etiqueta «Nodo principal» y las remotas no llevan el prefijo «Nodo remoto». La descripción procede de `astdb.txt` y la dirección del host AMI global para los nodos locales o del campo `host` de Allmon para los remotos (sin puerto). Se muestra la IP o el hostname según lo configurado, sin consultas DNS; los datos ausentes se omiten, incluso cuando el servidor está desconectado.
 
@@ -458,6 +578,46 @@ sudo limpiar_canales_listen_live.sh --clean
 ```
 
 La limpieza interrumpe todas las escuchas Listen Live activas y requiere escribir `LIMPIAR`. El script no mata el proceso Asterisk ni su grupo de procesos. Los procesos zombie no se pueden matar directamente; Asterisk debe recogerlos.
+
+### Reconexión automática de nodos desde una fuente
+
+Para fuentes remotas Allmon se usa el mismo criterio AMI que en las conexiones manuales: host, puerto y usuario son obligatorios; una contraseña vacía configurada en Allmon no se rechaza antes del intento. Asterisk decide si acepta esas credenciales. No se recomienda usar contraseñas vacías.
+
+El destino es libre: no necesita aparecer en el catálogo ni en los servidores AllStarLink. Solo se valida su formato numérico y que no coincida con la fuente. El combo y la comprobación de configuración AMI corresponden únicamente al nodo fuente. Si falla guardar una entrada activada, el error identifica la fuente y el destino de esa solicitud; los errores de carga del combo se presentan por separado. No se comprueba la disponibilidad del destino al guardar.
+
+La lista no se recarga automáticamente ni muestra etiquetas de carga que desplacen las tarjetas. Se lee al entrar, después de guardar o eliminar y con el botón de recarga manual. Los resultados mostrados corresponden a esa lectura; el temporizador del servidor continúa funcionando de forma independiente.
+
+En **Administración → Más opciones → Reconexión automática**, agrega destinos AllStarLink, privados o EchoLink. Usa el identificador numérico de app_rpt: para EchoLink, prefijo `3` seguido del número EchoLink (`123456` se introduce como `3123456`). No se transforma automáticamente un número sin prefijo ni se distingue el protocolo por la longitud; app_rpt resuelve el destino igual que en una conexión manual.
+
+Cada entrada permite editar:
+
+- **Nodo fuente:** combo obtenido del descubrimiento de servidores AllStarLink, sin consultas AMI. Incluye los nodos locales, privados marcados como servidores y remotos de Allmon con seguimiento habilitado. Las entradas nuevas preseleccionan el número del principal cuando está disponible; **Principal actual** conserva la selección dinámica de las entradas anteriores.
+- **Activada:** control individual, desactivado por defecto. El botón de activación del listado guarda inmediatamente ese cambio. Al desactivarla, la tarjeta muestra **Temporizador detenido**, sin próxima comprobación ni diagnóstico de intentos anteriores. La última fecha, si existe, es histórica. Actualizar la lista no comprueba el enlace: solo lee la configuración y descubre servidores sin consultas AMI.
+- **Comprobación cada (segundos):** entero entre `1` y `86400`, inicialmente `60`.
+- **Modo:** transceptor, monitor o monitor local, con casilla de permanencia independiente. Los códigos `ilink` son `3/13`, `2/12` y `8/18`, respectivamente para temporal/permanente.
+
+El disquete del formulario guarda las opciones; la papelera pide confirmación antes de eliminar. Desactivar o eliminar solo detiene futuras solicitudes del temporizador: no envía una desconexión ni modifica un enlace permanente de Asterisk. Las entradas no activadas no ejecutan consultas AMI. El guardado y borrado pueden devolver un aviso de operación en curso si coinciden con una comprobación; reintenta sin perder tus cambios.
+
+El programador funciona en el proceso Go, aunque cierres la web o la sesión de administrador. Revisa cada segundo qué entradas están vencidas y comprueba cada una con su frecuencia. La siguiente comprobación se programa al terminar la anterior; las consultas AMI, otras entradas y operaciones concurrentes pueden retrasarla. No es un cron ni una hora exacta. La lista y los tiempos se conservan en SQLite y se retoman al reiniciar Amerimon; no funciona mientras el servicio está detenido. Se reserva el siguiente intento antes de enviar comandos para evitar repeticiones inmediatas tras un fallo.
+
+Antes de cada intento busca la fuente en el mismo inventario que AllStarLink y usa sus credenciales AMI: globales para nodos locales y propias de Allmon para servidores remotos. **Principal actual** resuelve de nuevo el principal en `rpt.conf`; un número fuente explícito no cambia al renombrar el principal. Si la fuente desaparece, tiene seguimiento desactivado o AMI incompleta, registra el error sin conectar desde otro servidor. Puede desactivarse o eliminarse una entrada cuya fuente ya no está disponible. Si `XStat` no contiene una lista interpretable, tampoco conecta. Compara los IDs completos, no subcadenas: `50002` no coincide con `500020`. Un enlace `Conn:` presente en la fuente, incluso conectándose o con otra modalidad, se deja intacto. Los canales SIP no se consideran enlaces RPT ni impiden comprobar los destinos.
+
+Si el destino está ausente, reutiliza la protección de autoenlaces, rutas visibles y reservas pendientes de las conexiones manuales, sin la opción de cambiar modalidad ni desconectar antes. Un intento concurrente se aplaza. Se solicita `rpt cmd <fuente> ilink <código> <destino>` y se registra la operación. La reserva pendiente dura 15 segundos. **Conexión solicitada** solo indica que AMI aceptó el comando; no demuestra conexión ni audio. En el siguiente ciclo se comprueba el estado real. Un fallo AMI o rechazo de topología queda visible con su diagnóstico y se reintenta según la frecuencia. La ausencia de bucles no puede garantizarse para rutas ocultas o nodos inaccesibles.
+
+La tarjeta muestra **fuente ← destino**: el destino es el nodo que se conecta al fuente; la flecha no representa el sentido del audio. Agrupa los iconos de activación, edición y borrado, y separa modo, frecuencia y estado con una insignia de activación. Las fechas y el resultado aparecen debajo; el detalle técnico es desplegable. Se adapta a pantallas estrechas. No sobrescribe el formulario ni sustituye una fuente guardada ausente. Los textos están en español e inglés. Los detalles de Asterisk y del servidor se muestran en su idioma original. Revisa también **Registros Asterisk** y `journalctl -u amerimon` para los intentos.
+
+La migración `0016_node_reconnections.sql` crea `node_reconnections`; `0017_node_reconnection_sources.sql` añade la fuente y unicidad por pareja fuente/destino mediante copia transaccional. Conserva IDs, activaciones, intervalos, modos, fechas, resultados y detalles existentes, asignando `source_node = ""` como alias de **Principal actual**. Se conserva el respaldo previo a migrar bases existentes; no se reescriben migraciones anteriores, YAML, `rpt.conf`, Allmon ni configuraciones del cliente. Una instalación nueva comienza con la lista vacía.
+
+Todas las rutas requieren JWT y rol administrador:
+
+| Endpoint | Uso |
+|---|---|
+| `GET /mon/node-reconnections` | Devuelve `{ "entries": [...] }` con configuración y estados |
+| `POST /mon/node-reconnections` | Crea una entrada |
+| `PUT /mon/node-reconnections/:id` | Edita solo esa entrada y reinicia su programación |
+| `DELETE /mon/node-reconnections/:id` | Elimina solo esa entrada, sin desconectar |
+
+El cuerpo de creación/edición contiene `source_node` (ID de servidor, o vacío para **Principal actual**), `node`, `enabled`, `interval_seconds`, `action` (`connect`, `monitor`, `localmonitor`) y `permanent`. Cada respuesta de listado añade `id`, `last_check_at`, `next_check_at` (segundos Unix; `0` si aún no hay fecha), `last_result` (clave traducible) y `last_details`. El mismo destino se permite desde fuentes diferentes, sujeto a la protección de topología. Se rechazan parejas duplicadas o fuente igual a destino con HTTP `409`; parámetros inválidos con `400`, IDs inexistentes con `404` y errores de configuración o almacenamiento con `503/500`.
 
 ## 7. Base de datos, migración y respaldo
 
