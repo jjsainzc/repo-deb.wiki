@@ -1,13 +1,39 @@
 # Ameriboard
 
-> **NOTA**: Si hay alguna referencia al file que se Makefile, este fue retirado del codigo porque no es necesario para hacer compilaciones locales. 
-> esta es una primera version Beta funcional:
-> [Click aqui para ver dashboards digitales/echolink de HC1LNM](https://jjsc.ddns.net/ameriboard/)
+> Versión beta funcional: [ver los dashboards digitales y EchoLink de HC1LNM](https://jjsc.ddns.net/ameriboard/).
 
 Aplicación Angular servida por Go como un único binario, sin archivos web externos
 en tiempo de ejecución.
 
-Una práctica muy recoemndada es poner en un mismo server estos tres softwares de modo que se pueda optimizar el funcionamiento de los mismos, la opción de hacer puentes en DVSwitch para las diferentes modalidades consistes en crear directorios de MMDVM_BRIDGE con sufijos que los identifiquen y configurar los puentes de las stanzas deseadas invirtiendo los puertos tx y rx. 
+## Índice
+
+- [Instalación](#instalación)
+  - [Actualizar en Debian 10](#actualizar-en-debian-10)
+- [Desarrollo y compilación](#desarrollo-y-compilación)
+- [Configuración](#configuración)
+  - [Escucha en vivo de DVSwitch](#escucha-en-vivo-de-dvswitch)
+  - [Escucha en vivo de YSF C++ y pYSF](#escucha-en-vivo-de-ysf-c-y-pysf)
+  - [Escucha en vivo de NXDN](#escucha-en-vivo-de-nxdn)
+  - [Escucha en vivo de EchoLink](#escucha-en-vivo-de-echolink)
+- [Sitios remotos y perfiles](#sitios-remotos-y-perfiles)
+- [Instalación como servicio](#instalación-como-servicio)
+  - [Proxy inverso](#proxy-inverso)
+- [Distribución](#distribución)
+
+Una práctica muy recomendada es poner en un mismo server estos tres softwares, reflectores, dvswitch y echolink, ejemplo: YSF y NXDN fuentes en [DVReflectors](https://github.com/nostar/DVReflectors), Echolink/IRLP [TheLinkBox](https://github.com/skiphansen/thelinkbox), [DVSwitch](https://github.com/dvswitch) de modo que se pueda optimizar el funcionamiento de los mismos, la opción de hacer puentes en DVSwitch para las diferentes modalidades consistes en crear directorios de MMDVM_BRIDGE con sufijos que los identifiquen y configurar los puentes de las stanzas deseadas invirtiendo los puertos tx y rx. 
+```
+//Debian 12
+wget http://dvswitch.org/bookworm
+chmod +x bookworm
+./bookworm
+apt install dvswitch-server
+
+// Debian 13
+wget http://dvswitch.org/trixie
+chmod +x trixie
+./trixie
+apt install dvswitch-server
+``` 
 
 Maneja tres logs fundamentales mas populares, YSF, Echolink (instalado en linux con TLB) y DVSwitch Server, sección MMDVM_BRIDGE, detecta puentes entre de modalidades con el criterio explicado anteriormente.
 
@@ -26,13 +52,43 @@ sudo apt update
 sudo apt install ameriboard
 ```
 
-Para Debian 10 que ya no existe soporte, se puede usar este comando solo para actualizar la aplicación.
-```
-sudo apt install --only-upgrade ameriboard
-```
-
 > **NOTA:** Si lo va a usar en Raspberries o Thin Clients (ej. Dell Wyse), recomiendo use la instalación previamente descrita.
 > Si usted es desarrollador con conocimientos de Node.js/Angular/Go Language entonces este repositorio le puede servir.
+
+### Actualizar en Debian 10
+
+Debian 10 ya no recibe soporte general de seguridad. Para actualizar los índices
+de Amerinet y después actualizar una instalación existente de Ameriboard:
+
+```bash
+sudo bash <<'EOF'
+set -euo pipefail
+
+key_source=$(mktemp)
+key_binary=$(mktemp)
+trap 'rm -f -- "$key_source" "$key_binary"' EXIT
+curl -fsSL https://raw.githubusercontent.com/jjsainzc/repo-deb/main/hc1lnm.gpg -o "$key_source"
+gpg --dearmor --yes -o "$key_binary" "$key_source"
+install -m 0644 "$key_binary" /usr/share/keyrings/hc1lnm-archive-keyring.gpg
+
+sed -i 's|^deb .*jjsainzc\.github\.io/repo-deb|# &|' /etc/apt/sources.list
+find /etc/apt/sources.list.d -maxdepth 1 -type f -name '*.list' \
+  -exec sed -i 's|^deb .*jjsainzc\.github\.io/repo-deb|# &|' {} +
+echo "deb [signed-by=/usr/share/keyrings/hc1lnm-archive-keyring.gpg arch=$(dpkg --print-architecture)] https://jjsainzc.github.io/repo-deb/ ./" \
+  > /etc/apt/sources.list.d/amerinet.list
+
+apt-get update -o Dir::Etc::sourcelist="/etc/apt/sources.list.d/amerinet.list" \
+  -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+apt-get install --only-upgrade -y ameriboard
+EOF
+```
+
+El procedimiento comenta las entradas antiguas de este repositorio en
+`sources.list` y los archivos `.list`, y reemplaza `amerinet.list`. Revisa
+manualmente cualquier entrada antigua en formato `.sources`. La opción
+`--only-upgrade` no instala Ameriboard si aún no está instalado. La instalación
+puede utilizar los índices previamente disponibles de otros repositorios para
+resolver dependencias.
 
 ## Desarrollo y compilación
 
@@ -108,8 +164,16 @@ Los directorios de logs deben existir y ser legibles para el usuario del
 servidor. La tabla DVSwitch toma la modalidad del registro de cada transmisión
 y solo presenta las modalidades que aparecen en el log configurado en
 `dmr_log_dir`. Acepta transmisiones locales (`Begin TX`/`TX state = OFF`) y de
-red (`received ...`/`end of transmission`). Nombre y origen se muestran como
-`—` si el log no los proporciona; pérdida y BER se completan cuando están presentes.
+red (`received ...`/`end of transmission`). Origen se muestra como `—` si el
+log no lo proporciona; pérdida y BER se completan cuando están presentes.
+El nombre se obtiene consultando el indicativo (o el DMR ID numérico) en el
+API público de radioid.net; los nombres encontrados se guardan en
+`radioid_names.json` dentro de `--state-dir` y se reutilizan sin volver a
+consultar. Los indicativos desconocidos se consultan en segundo plano y
+aparecen en el siguiente sondeo; si la consulta falla o no hay resultado se
+muestra `—` y se reintenta tras 15 minutos.
+En encabezados D-Star, si `CQCQCQ` va seguido de `via ...`, el destino muestra
+solo ese sufijo.
 El encabezado YSF toma el nombre, ID y descripción de `[Info]` en
 `ysf_reflector_config`. Las rutas predeterminadas `/etc/YSFReflector.ini` y
 `/etc/YSFreflector.ini` se admiten para instalaciones existentes; si la ruta
@@ -118,6 +182,19 @@ el proceso YSF en un socket UDP; de lo contrario se muestra `—`. Para pYSF se
 busca el INI en el `ExecStart` del servicio configurado y, si no se encuentra,
 se usa `pysf_reflector_config`; de él se leen nombre, ID, descripción, puerto y
 ruta de logs.
+Las secciones del reflector C++ y de pYSF son independientes. Una sola tarjeta
+«CONECTADOS YSF AHORA» suma las conexiones de los reflectores activos y se oculta
+si ninguno está activo.
+En sus tablas de conectados, «Gateway» identifica la conexión y «Indicativo»
+muestra cada origen con transmisión reciente asociada a esa conexión, con su última
+actividad por pareja indicativo–gateway. Estas filas no representan conexiones adicionales.
+Si no hay una asociación inequívoca, se muestra el identificador de la conexión
+en ambas columnas; esto no confirma el origen de una transmisión.
+El C++ requiere un proceso `YSFReflector` activo y logs legibles; pYSF requiere
+que el servicio configurado esté activo y su proceso principal ejecute el programa
+Python del reflector. Se reconoce también el arranque directo mediante su
+shebang, aunque Linux nombre el proceso `YSFReflector` en vez de `python3`.
+Los logs antiguos o un servicio C++ no activan pYSF.
 Para NXDN se lee el TG de `/etc/NXDNReflector.ini` y los registros
 `/var/log/NXDNReflector-YYYY-MM-DD.log` o `/var/log/NXDNReflector.log`.
 El usuario del servicio necesita acceso de lectura. La sección aparece cuando
@@ -138,8 +215,12 @@ transmisión más reciente de cada indicativo.
 Cuando falta una fuente, el dashboard oculta sus tablas y tarjetas sin mostrar
 avisos; las demás fuentes continúan funcionando. Los últimos escuchados YSF
 pueden mostrarse con datos del log DVSwitch, aun sin el log del reflector YSF.
-Si EchoLink no está disponible se ocultan ambas tablas, pero se conserva el
-historial guardado. Su leyenda de atributos está disponible junto a la
+Si TLB no está en ejecución o EchoLink no está disponible se ocultan todas sus
+tarjetas, tablas, tiempo de actividad y menús, también para administradores,
+pero se conserva el historial guardado. Reaparecen en el siguiente sondeo que
+confirme disponibilidad. Las estaciones conectadas se consultan con `users -T`
+para mostrar primero la de transmisión más reciente en cada sondeo.
+Su leyenda de atributos está disponible junto a la
 tabla cuando EchoLink responde. El dashboard también conserva los últimos
 indicativos desconectados, la fecha y hora de desconexión y la duración de la
 sesión en `echolink-history.json` dentro de `--state-dir` (por defecto
@@ -147,6 +228,152 @@ sesión en `echolink-history.json` dentro de `--state-dir` (por defecto
 5 segundos; la duración se cuenta desde la primera lectura que observó la
 conexión. El archivo conserva el inicio de sesiones activas para continuar el
 cálculo si se reinicia el servicio.
+Las tablas de conectados y últimos escuchados incluyen el número de nodo cuando
+está disponible. Ameriboard consulta el mismo directorio público de EchoLink
+que `scripts/get_echolink_data.sh` al iniciarse y cada 15 minutos mientras
+EchoLink está habilitado. Guarda el catálogo acumulado en `echolink_nodes.json`
+dentro de `--state-dir`, conservando los indicativos que ya no están conectados.
+Después de cada actualización del catálogo se completan y guardan los números
+que faltan en el historial, aunque no haya un navegador abierto o TLB esté
+detenido. No se reemplazan los números existentes ni se modifican las fechas o
+duraciones. Si no se conoce el nodo, se muestra «—» y se vuelve a comprobar en
+la siguiente actualización. Un fallo de descarga se registra y mantiene
+el último catálogo guardado. El archivo generado manualmente por el script es
+una instantánea, no debe sobrescribir el catálogo acumulado.
+
+Al buscar un nodo para conectar, primero se consulta el catálogo local (por
+indicativo, número o ubicación). Si no hay coincidencias o el catálogo aún no
+está disponible, se consulta el buscador público de validación de EchoLink,
+que acepta indicativos, números y conferencias, incluidas estaciones fuera de
+línea. El respaldo no proporciona ubicación ni estado; guarda los indicativos
+y números encontrados en el catálogo, sin sobrescribir entradas existentes,
+para que permanezcan disponibles tras reiniciar. No modifica el historial.
+Depende de Internet y registra y muestra los fallos de consulta o guardado;
+está limitado a tres segundos y a 30 resultados.
+
+### Escucha en vivo de DVSwitch
+
+El botón **Escuchar en vivo** de DVSwitch reproduce la salida RX Audio del
+Analog_Bridge principal (`/opt/Analog_Bridge/Analog_Bridge.ini`). Es la misma
+fuente PCM que usa WebProxy: no reúne necesariamente el audio de otros puentes
+independientes. El receptor lee `pcmPort` de `[GENERAL]` y captura únicamente
+ese tráfico en loopback, sin ocupar el puerto ni modificar WebProxy o el puente.
+
+La escucha requiere Linux con `CAP_NET_RAW` para el proceso de Ameriboard; el
+servicio Debian empaquetado se ejecuta como root. La captura se comparte entre
+oyentes y se cierra cuando sale el último. Como las otras escuchas, usa la URL
+del panel, permite solo una fuente por pestaña y requiere que ambos servidores
+tengan esta función en perfiles remotos. Se desactiva con el monitoreo DVSwitch
+o con `listen_live_enabled: false`. Revisa el registro si no está disponible.
+
+### Escucha en vivo de YSF C++ y pYSF
+
+El botón **Escuchar en vivo** de cada tarjeta YSF C++ o pYSF reproduce las llamadas
+DN (V/D modo 2) del reflector. Los modos de voz distintos de DN, como VW, no
+se decodifican y muestran un aviso mientras se escucha. La escucha pYSF es
+experimental y requiere validación con transmisiones reales.
+
+Ameriboard lee el puerto de `[Network]` en `ysf_reflector_config` para C++ o en
+el INI del servicio pYSF (con respaldo en `pysf_reflector_config`) para Python, y crea
+una conexión temporal de solo recepción por loopback. Los oyentes del mismo
+servidor comparten la conexión, que se cierra al desconectarse el último.
+Puede aparecer en el reflector como `AMBY…`. No necesita DVSwitch, FFmpeg
+ni dispositivo de audio en el servidor; el sonido se reproduce en el navegador
+por la misma URL del panel. Para un perfil remoto, ambos servidores deben tener
+esta función instalada. Solo suena una fuente por pestaña.
+
+La escucha es pública en el sitio local y en perfiles visibles; los perfiles
+ocultos requieren sesión de administrador. Desactivar el monitoreo YSF o
+configurar `listen_live_enabled: false` también desactiva la escucha. Usa HTTPS
+y revisa el registro de Ameriboard si el reflector no responde.
+
+### Escucha en vivo de NXDN
+
+En la tarjeta NXDN, pulsa **Escuchar en vivo** para recibir el tráfico del
+reflector local, o el del perfil remoto seleccionado. Ameriboard usa el puerto
+y el TG de `/etc/NXDNReflector.ini` en el servidor que aloja el reflector.
+El decodificador está integrado en el mismo binario y no necesita DVSwitch,
+FFmpeg ni hardware de audio en el servidor. El audio se reproduce en el navegador
+mediante la misma URL del panel; para perfiles remotos ambos servidores deben
+tener esta función instalada.
+
+Los oyentes comparten una conexión temporal de solo recepción al reflector,
+que se cierra cuando se desconecta el último. La conexión aparece en los
+registros del reflector con un identificador temporal `AMBN…`. Solo puede sonar
+una fuente de escucha por pestaña: al iniciar NXDN se detiene EchoLink y
+viceversa. La escucha es pública para el sitio local y los perfiles visibles;
+los perfiles ocultos requieren sesión de administrador. Desactivar el monitoreo
+NXDN o configurar `listen_live_enabled: false` también desactiva su escucha.
+Usa HTTPS y revisa el registro de Ameriboard si el reflector no responde.
+
+El decodificador incluye mbelib bajo licencia ISC. Su autor advierte que AMBE
+puede estar sujeto a patentes; consulta los avisos incluidos en el paquete.
+
+### Escucha en vivo de EchoLink
+
+Listen Live está habilitado por defecto cuando TLB está disponible.
+El decodificador GSM está integrado en Ameriboard. Para proteger RTP,
+Ameriboard usa `iptables` si está disponible y, si no, configura nftables
+directamente mediante el kernel, sin instalar herramientas adicionales. Si no
+puede establecer la protección, la escucha no se inicia y se registra el error.
+El paquete Debian no requiere ni instala `iptables` automáticamente y no cambia
+los repositorios del sistema.
+
+Para desactivar la escucha de EchoLink, NXDN, YSF y DVSwitch o cambiar el puerto de EchoLink, configura
+`/etc/ameriboard/ameriboard.yaml`:
+
+```yaml
+listen_live_enabled: false
+listen_live_port: 34140
+```
+
+Reinicia **solo Ameriboard** para aplicar la configuración. El puerto debe ser
+par, estar libre junto con el siguiente y no estar utilizado por otra instancia.
+Ameriboard necesita permisos para administrar reglas de cortafuegos; si faltan
+soporte del kernel o permisos, mostrará el error en el registro o al
+iniciar la escucha. El servicio empaquetado se ejecuta con privilegios de root.
+Si TLB o alguna dependencia no están instalados, Ameriboard continúa funcionando
+y registra que Listen Live no está disponible.
+
+El botón **Escuchar en vivo** aparece en la tarjeta de EchoLink; vuelve a
+pulsarlo para detener la escucha. El medidor muestra el nivel digital en dBFS:
+amarillo por debajo de −33, verde entre −33 y −14 (inclusive), y rojo por
+encima de −14.
+La escucha es pública en el sitio local y en los perfiles visibles; para un
+perfil remoto, Listen Live también debe estar disponible en ese servidor. Los perfiles
+ocultos siguen requiriendo la sesión de administrador local. Al cambiar de
+sitio se detiene la reproducción anterior. Se recomienda usar HTTPS.
+Al volver a entrar, un aviso indica si Ameriboard mantiene una conexión de
+escucha compartida; puedes unirte con el botón sin detener a otros oyentes.
+El estado se actualiza periódicamente y los perfiles remotos necesitan esta
+misma función en su servidor. El aviso no detecta conexiones huérfanas en TLB
+que hayan quedado tras reiniciar Ameriboard o fallar la limpieza.
+
+Ameriboard crea una conexión RTP/GSM temporal y exclusivamente receptora hacia
+TLB por loopback, sin modificar sus fuentes ni reiniciarlo. No requiere tarjeta
+de sonido, PulseAudio ni módulos de audio del kernel. Mientras está activa,
+una regla temporal bloquea los puertos RTP para tráfico externo; el navegador y
+los perfiles remotos usan el proxy HTTP(S) existente, sin abrir puertos web
+adicionales. Apache y Nginx deben utilizar las configuraciones de proxy
+actualizadas incluidas en el paquete. TLB debe permitir una conexión adicional
+y tener activado el enlace entre conferencias (`LinkConferences`).
+Todos los oyentes de un servidor comparten una sola conexión a TLB, no una por
+persona; se cierra cuando termina el último.
+Durante los silencios se envía audio silencioso para facilitar que el proxy
+detecte una desconexión. El registro de Ameriboard indica si se liberaron los
+puertos RTP o si no se pudo confirmar la desconexión.
+La estación temporal se excluye de las tablas y del histórico de Ameriboard
+mientras se administra la conexión, pero sigue siendo visible en TLB y en otros
+clientes que consulten directamente a TLB. Su descripción corta es «Listen-live»,
+aunque la información mostrada depende del cliente. No se eliminan
+registros anteriores.
+
+Si Ameriboard termina de forma abrupta, la regla puede permanecer para evitar
+exponer RTP y la siguiente escucha indicará un error. Consulta el registro de
+Ameriboard para identificar la conexión temporal `AMBL…`, desconéctala de TLB
+y verifica que los dos puertos estén libres antes de retirar la regla
+`ameriboard-listen-live` de la tabla `raw` de iptables o la tabla nftables
+`ameriboard_live_<puerto>`.
 
 Tras iniciar sesión como administrador con el botón **Admin**, el menú
 **Administración** permite gestionar sitios o cerrar sesión. En la tabla de
@@ -155,6 +382,27 @@ verde indica audio habilitado), desconectar y banear cada estación. Las opcione
 generales permiten conectar, enviar mensajes y consultar la lista de baneados
 para desbanear indicativos. Los mensajes no admiten punto y coma ni saltos de
 línea, para evitar que se interpreten como comandos adicionales.
+En **Conectar**, **Buscar nodo** consulta el catálogo del sitio seleccionado por
+indicativo, número o ubicación. Seleccionar una coincidencia coloca su número
+en el destino; también se puede escribir un destino directamente. La búsqueda
+devuelve hasta 30 resultados y puede incluir entradas históricas que no estén
+conectadas en ese momento.
+Los indicativos y nombres de conferencias se muestran en mayúsculas. En las
+acciones y en los argumentos de indicativo de los comandos habituales de
+EchoLink también se convierten automáticamente, sin modificar mensajes,
+direcciones ni opciones de los comandos.
+
+En **Opciones → Comandos**, los administradores pueden escribir un comando
+de theLinkBox sin anteponer `tlbcmd` (el punto inicial es opcional), consultar
+la ayuda y ver el resultado o error en la misma ventana. Se acepta un comando
+por solicitud, sin punto y coma ni saltos de línea. La ventana no admite
+`admin`, `sysop`, `quote` ni `chat`; para conectar o desconectar se usan las
+acciones existentes, que mantienen coherentes las conexiones permanentes.
+No es necesario introducir la contraseña de sysop en esta ventana. No se deben
+introducir contraseñas: los argumentos de procesos pueden ser
+visibles en el servidor. Algunos comandos modifican o detienen el servicio;
+comprueba sus efectos antes de ejecutarlos. El texto y la respuesta de los
+comandos introducidos en esta ventana no se registran en el log.
 
 Al conectar se puede marcar **Permanente**. Ameriboard guarda hasta 32 destinos
 en `echolink-permanent.json` dentro de `--state-dir`, los supervisa y los
@@ -215,10 +463,15 @@ directorio de estado de Ameriboard; prevalecen sobre los valores del YAML o del
 entorno, sin modificar esos archivos.
 
 En **Modalidades a monitorear** se pueden activar o desactivar YSF (incluido
-pYSF), NXDN, EchoLink y DVSwitch. Las modalidades desactivadas no se consultan
-ni se muestran. Las instalaciones y perfiles existentes mantienen todas
-activadas por defecto. El registro compartido de MMDVM se sigue leyendo para
+pYSF), NXDN, EchoLink y DVSwitch. La actividad de las modalidades desactivadas
+no se consulta ni se muestra. Los avisos de puentes configurados se mantienen
+visibles independientemente de las modalidades seleccionadas. Las instalaciones
+y perfiles existentes mantienen todas activadas por defecto. El registro
+compartido de MMDVM se sigue leyendo para
 obtener tráfico YSF cuando YSF está activo, aunque DVSwitch esté desactivado.
+La sección del reflector YSF C++ solo se muestra cuando está activo y su registro
+está disponible, aunque exista tráfico YSF en MMDVM. La tarjeta superior YSF
+incluye también pYSF cuando está activo.
 
 Para añadir un sitio remoto, introduce su URL HTTP o HTTPS y su contraseña de
 administrador. Si la URL solo contiene el host, se añade automáticamente
@@ -237,7 +490,8 @@ tokens continúan funcionando. Las
 credenciales y perfiles se guardan bajo `/var/lib/ameriboard` en archivos
 accesibles únicamente al propietario del servicio. No incluya contraseñas en URLs.
 
-Tras iniciar sesión, cree o edite los perfiles y elija su visibilidad.
+Tras iniciar sesión, agregue o edite perfiles en la ventana emergente y elija
+su visibilidad. Puede cerrarla con **Cancelar** o la tecla Escape.
 Opcionalmente, cada perfil permite definir el título, subtítulo y etiqueta de
 su cabecera en este dashboard, además de títulos para las tablas DVSwitch y conectados NXDN. Los
 campos vacíos conservan los valores del sitio remoto; el estado del puente y la
@@ -254,6 +508,9 @@ Desde el selector del dashboard se puede volver al sitio local en cualquier
 momento. Un sitio remoto inaccesible muestra un error solo para ese sitio; no
 impide consultar los demás. Cuando una fuente de telemetría remota falla, el
 sitio remoto devuelve los datos restantes junto con sus advertencias.
+Si una lectura remota tarda más de cinco segundos, el dashboard espera a que
+termine antes de iniciar la siguiente, sin cancelar la lectura en curso. El
+plazo máximo para recibir la respuesta de telemetría remota es de 30 segundos.
 El botón **Refrescar datos** consulta inmediatamente el sitio seleccionado,
 además de la actualización automática cada cinco segundos.
 
@@ -306,41 +563,12 @@ recargar el proxy. La configuración automática requiere
 `base_path: /ameriboard`. La regla `/ameriboard/ws` está reservada para un
 WebSocket futuro; Ameriboard todavía no implementa ese endpoint.
 
-## Distribución 
-
-> **NOTA**: El Makefile fue retirado del repositorio, entonces esta sección no es relevante, se deja por informacón solamente
+## Distribución
 
 Con GoReleaser v2, Go, Node.js y npm instalados, `goreleaser release --snapshot
 --clean` genera paquetes `.deb`, archivos `.tar.gz` y `checksums.txt` para
 Linux amd64 y arm64 en `dist/`. GoReleaser instala las dependencias bloqueadas
 de npm y recompila Angular antes de generar los binarios.
-
-Para publicar tanto la versión de GitHub como los paquetes en el mismo repositorio
-Debian de Amerimon:
-
-```bash
-make dist                     # siguiente patch; sin tags comienza en v1.0.1
-make dist VERSION=v1.2.0      # versión explícita
-make dist REPO_DIR=/ruta/repo # repositorio Debian alternativo
-```
-
-El árbol de Ameriboard debe estar limpio y se necesitan permisos y credenciales
-para publicar en ambos repositorios, además de GoReleaser configurado para GitHub.
-El directorio Debian debe ser un repositorio Git con `update-repo.sh` y disponer
-de los permisos y la clave necesarios para firmar sus índices; debe estar en
-la rama `main` sin cambios preparados ni cambios pendientes en los índices o
-paquetes de Ameriboard. El proceso publica
-la rama y el tag, genera la versión, copia los paquetes, conserva las tres
-versiones más recientes **por arquitectura de Ameriboard**, regenera y firma los
-índices, y publica el commit en `origin/main`. No elimina paquetes de Amerimon
-ni de otros proyectos. La publicación también incluye los cambios pendientes en
-el `README.md` del repositorio Debian; revíselos antes de ejecutar `make dist`.
-La publicación puede fallar después de crear el tag;
-revise el estado de ambos repositorios antes de reintentar cada paso.
-
-`make` muestra la ayuda sin publicar. Los pasos `release`, `copy-repo`,
-`clean-repo`, `index-repo` y `push-repo` también pueden ejecutarse por separado;
-`clean-repo` elimina paquetes antiguos y regenera los índices.
 
 Tras configurar el repositorio Debian en el equipo de destino, instale con
 `sudo apt install ameriboard`. El paquete conserva el YAML y el archivo de
